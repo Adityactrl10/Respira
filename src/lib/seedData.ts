@@ -2,7 +2,7 @@ import type { CheckInEntry, CoughEvent, DailyAirQuality, PatientProfile } from '
 import { startOfLocalDay, toLocalDateKey } from './analytics';
 
 export const DEFAULT_PROFILE: PatientProfile = {
-  name: 'Alex Rivera',
+  name: 'Bitwizards',
   age: 28,
   condition: 'Persistent Nocturnal Cough / Mild Asthma',
   sleepStartHour: 22,
