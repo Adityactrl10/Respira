@@ -6,7 +6,11 @@ import { Sidebar } from './components/Sidebar';
 import { SummaryView } from './components/SummaryView';
 import { TrendsView } from './components/TrendsView';
 import { detectRedFlags } from './lib/analytics';
-import { fetchLiveAirQuality } from './lib/aqi';
+import {
+  fetchLiveAirQuality,
+  fetchLiveAirQualityByCoords,
+  getCurrentCoordinates,
+} from './lib/aqi';
 import { clearAllLocalData, loadState, saveState, type RespiraState } from './lib/storage';
 import type { CheckInEntry, CoughEvent, NavTab } from './types';
 
@@ -14,6 +18,7 @@ export default function App() {
   const [state, setState] = useState<RespiraState>(() => loadState());
   const [activeTab, setActiveTab] = useState<NavTab>('summary');
   const [isFetchingAqi, setIsFetchingAqi] = useState(false);
+  const [aqiError, setAqiError] = useState<string | null>(null);
   const [isTrackingLive, setIsTrackingLive] = useState(false);
 
   useEffect(() => {
@@ -46,12 +51,7 @@ export default function App() {
     }));
   }, []);
 
-  const handleRefreshAqi = useCallback(async (city: string) => {
-    setIsFetchingAqi(true);
-    const live = await fetchLiveAirQuality(city);
-    setIsFetchingAqi(false);
-    if (!live) return;
-
+  const upsertAqi = useCallback((live: NonNullable<Awaited<ReturnType<typeof fetchLiveAirQuality>>>) => {
     setState((prev) => {
       const existsIdx = prev.airQuality.findIndex((a) => a.dateKey === live.dateKey);
       const updated =
@@ -60,18 +60,73 @@ export default function App() {
           : [...prev.airQuality, live];
       return {
         ...prev,
+        profile: { ...prev.profile, city: live.cityLabel },
         airQuality: updated,
       };
     });
   }, []);
 
+  const handleRefreshAqi = useCallback(
+    async (city: string) => {
+      if (!city.trim()) {
+        setAqiError('Allow location access or enter a city name in Trends & AQI.');
+        return;
+      }
+      setAqiError(null);
+      setIsFetchingAqi(true);
+      const live = await fetchLiveAirQuality(city);
+      setIsFetchingAqi(false);
+      if (!live) {
+        setAqiError(`Could not find live air quality for "${city}".`);
+        return;
+      }
+      upsertAqi(live);
+    },
+    [upsertAqi]
+  );
+
+  const handleUseLiveLocation = useCallback(async () => {
+    setAqiError(null);
+    setIsFetchingAqi(true);
+    try {
+      const coords = await getCurrentCoordinates();
+      const live = await fetchLiveAirQualityByCoords(coords.lat, coords.lon);
+      if (!live) {
+        setAqiError('Location found, but could not fetch live air quality right now.');
+      } else {
+        upsertAqi(live);
+      }
+    } catch {
+      setAqiError('Location permission denied. Allow GPS in your browser or enter your city in Trends & AQI.');
+    } finally {
+      setIsFetchingAqi(false);
+    }
+  }, [upsertAqi]);
+
   const handleClearData = useCallback(() => {
     setState((prev) => clearAllLocalData(prev.profile));
   }, []);
 
-  // Fetch real live air quality on initial load
+  // Automatically detect live GPS location and fetch real local air quality on startup
   useEffect(() => {
-    void handleRefreshAqi(state.profile.city);
+    void (async () => {
+      try {
+        setIsFetchingAqi(true);
+        const coords = await getCurrentCoordinates();
+        const live = await fetchLiveAirQualityByCoords(coords.lat, coords.lon);
+        if (live) {
+          upsertAqi(live);
+        }
+      } catch {
+        setAqiError('Allow browser Location access or type your city (e.g., Sehore or Bhopal) in Trends & AQI.');
+        if (state.profile.city.trim()) {
+          const fallback = await fetchLiveAirQuality(state.profile.city);
+          if (fallback) upsertAqi(fallback);
+        }
+      } finally {
+        setIsFetchingAqi(false);
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -93,7 +148,9 @@ export default function App() {
               airQuality={state.airQuality}
               profile={state.profile}
               isFetchingAqi={isFetchingAqi}
+              aqiError={aqiError}
               onRefreshAqi={handleRefreshAqi}
+              onUseLiveLocation={handleUseLiveLocation}
               onNavigate={setActiveTab}
               onClearData={handleClearData}
             />
@@ -119,7 +176,9 @@ export default function App() {
               airQuality={state.airQuality}
               profile={state.profile}
               isFetchingAqi={isFetchingAqi}
+              aqiError={aqiError}
               onRefreshAqi={handleRefreshAqi}
+              onUseLiveLocation={handleUseLiveLocation}
               onCityChange={handleCityChange}
             />
           )}

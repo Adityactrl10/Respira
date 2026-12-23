@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { CloudFog, RefreshCw, Sparkles } from 'lucide-react';
+import { CloudFog, LocateFixed, RefreshCw, Sparkles } from 'lucide-react';
 import {
   computePearsonCorrelation,
   getDailySeries,
@@ -23,7 +23,9 @@ interface TrendsViewProps {
   airQuality: DailyAirQuality[];
   profile: PatientProfile;
   isFetchingAqi: boolean;
+  aqiError: string | null;
   onRefreshAqi: (city: string) => void;
+  onUseLiveLocation: () => void;
   onCityChange: (city: string) => void;
 }
 
@@ -32,10 +34,16 @@ export function TrendsView({
   airQuality,
   profile,
   isFetchingAqi,
+  aqiError,
   onRefreshAqi,
+  onUseLiveLocation,
   onCityChange,
 }: TrendsViewProps) {
   const [cityInput, setCityInput] = useState(profile.city);
+
+  useEffect(() => {
+    if (profile.city) setCityInput(profile.city);
+  }, [profile.city]);
   const aqiMap = new Map(airQuality.map((a) => [a.dateKey, a]));
 
   const hourly = getHourlySeriesToday(events);
@@ -79,12 +87,21 @@ export function TrendsView({
           </p>
         </div>
 
-        <form onSubmit={applyCity} className="flex items-center gap-2">
+        <form onSubmit={applyCity} className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onUseLiveLocation}
+            disabled={isFetchingAqi}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50"
+          >
+            <LocateFixed className="h-3.5 w-3.5" />
+            Use Live Location
+          </button>
           <input
             type="text"
             value={cityInput}
             onChange={(e) => setCityInput(e.target.value)}
-            placeholder="Enter city for live AQI..."
+            placeholder="Or enter city name..."
             className="w-44 sm:w-52 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-400"
           />
           <button
@@ -97,6 +114,12 @@ export function TrendsView({
           </button>
         </form>
       </div>
+
+      {aqiError && (
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
+          {aqiError}
+        </div>
+      )}
 
       {/* Insight Banner */}
       <div className="p-4 rounded-2xl bg-gradient-to-r from-cyan-500/10 to-indigo-500/10 border border-cyan-500/25 flex items-start gap-3">

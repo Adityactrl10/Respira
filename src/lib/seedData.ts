@@ -6,5 +6,5 @@ export const DEFAULT_PROFILE: PatientProfile = {
   condition: 'Respiratory Monitoring',
   sleepStartHour: 22,
   sleepEndHour: 7,
-  city: 'New Delhi',
+  city: '',
 };

@@ -8,27 +8,60 @@ interface GeoResult {
   country?: string;
 }
 
-/**
- * Fetches live Air Quality + Weather from Open-Meteo (free, no API key required).
- * Returns null gracefully if offline or the city cannot be geocoded.
- */
-export async function fetchLiveAirQuality(city: string): Promise<DailyAirQuality | null> {
-  try {
-    const geoRes = await fetch(
-      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`
-    );
-    if (!geoRes.ok) return null;
-    const geoData = (await geoRes.json()) as { results?: GeoResult[] };
-    const hit = geoData.results?.[0];
-    if (!hit) return null;
+interface ReverseGeoResponse {
+  city?: string;
+  locality?: string;
+  principalSubdivision?: string;
+  countryName?: string;
+}
 
-    const [aqiRes, weatherRes] = await Promise.all([
+export function getCurrentCoordinates(timeoutMs = 8000): Promise<{ lat: number; lon: number }> {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error('Geolocation is not supported by this browser.'));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
+      (err) => reject(err),
+      { enableHighAccuracy: false, timeout: timeoutMs, maximumAge: 300_000 }
+    );
+  });
+}
+
+async function resolvePlaceName(lat: number, lon: number): Promise<string> {
+  try {
+    const res = await fetch(
+      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`
+    );
+    if (!res.ok) return `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+    const data = (await res.json()) as ReverseGeoResponse;
+    const primary = data.city || data.locality || data.principalSubdivision;
+    if (primary && data.countryName) return `${primary}, ${data.countryName}`;
+    if (primary) return primary;
+    return `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+  } catch {
+    return `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+  }
+}
+
+/**
+ * Fetches live Air Quality + Weather from Open-Meteo for exact GPS coordinates (free, no API key).
+ */
+export async function fetchLiveAirQualityByCoords(
+  lat: number,
+  lon: number,
+  knownCityLabel?: string
+): Promise<DailyAirQuality | null> {
+  try {
+    const [aqiRes, weatherRes, cityLabel] = await Promise.all([
       fetch(
-        `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${hit.latitude}&longitude=${hit.longitude}&current=pm10,pm2_5,us_aqi`
+        `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=pm10,pm2_5,us_aqi`
       ),
       fetch(
-        `https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m,relative_humidity_2m`
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m`
       ),
+      knownCityLabel ? Promise.resolve(knownCityLabel) : resolvePlaceName(lat, lon),
     ]);
 
     if (!aqiRes.ok || !weatherRes.ok) return null;
@@ -40,8 +73,6 @@ export async function fetchLiveAirQuality(city: string): Promise<DailyAirQuality
       current?: { temperature_2m?: number; relative_humidity_2m?: number };
     };
 
-    const cityLabel = hit.country ? `${hit.name}, ${hit.country}` : hit.name;
-
     return {
       dateKey: toLocalDateKey(new Date()),
       pm25: Math.round((aqiJson.current?.pm2_5 ?? 0) * 10) / 10,
@@ -52,6 +83,27 @@ export async function fetchLiveAirQuality(city: string): Promise<DailyAirQuality
       source: 'live',
       cityLabel,
     };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches live Air Quality + Weather by city name (used when user manually enters a city).
+ */
+export async function fetchLiveAirQuality(city: string): Promise<DailyAirQuality | null> {
+  try {
+    if (!city.trim()) return null;
+    const geoRes = await fetch(
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`
+    );
+    if (!geoRes.ok) return null;
+    const geoData = (await geoRes.json()) as { results?: GeoResult[] };
+    const hit = geoData.results?.[0];
+    if (!hit) return null;
+
+    const cityLabel = hit.country ? `${hit.name}, ${hit.country}` : hit.name;
+    return await fetchLiveAirQualityByCoords(hit.latitude, hit.longitude, cityLabel);
   } catch {
     return null;
   }

@@ -109,7 +109,7 @@ export function ReportView({ events, checkIns, airQuality, profile }: ReportView
             </div>
             <h1 className="text-2xl font-bold mt-1 text-slate-900">{profile.name}</h1>
             <p className="text-xs text-slate-600 mt-0.5">
-              Age {profile.age} · Primary Focus: {profile.condition} · City: {profile.city}
+              Age {profile.age} · Primary Focus: {profile.condition} · Location: {profile.city || 'Not set'}
             </p>
           </div>
           <div className="sm:text-right text-xs text-slate-600 space-y-0.5">

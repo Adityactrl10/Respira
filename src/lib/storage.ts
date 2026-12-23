@@ -2,10 +2,10 @@ import type { CheckInEntry, CoughEvent, DailyAirQuality, PatientProfile } from '
 import { DEFAULT_PROFILE } from './seedData';
 
 const STORAGE_KEYS = {
-  events: 'respira.v2.events',
-  checkIns: 'respira.v2.checkIns',
-  airQuality: 'respira.v2.airQuality',
-  profile: 'respira.v2.profile',
+  events: 'respira.v3.events',
+  checkIns: 'respira.v3.checkIns',
+  airQuality: 'respira.v3.airQuality',
+  profile: 'respira.v3.profile',
 } as const;
 
 export interface RespiraState {
@@ -25,12 +25,14 @@ function safeParse<T>(raw: string | null): T | null {
 }
 
 export function loadState(): RespiraState {
-  // Remove legacy v1 seeded storage keys if present
+  // Remove legacy storage versions (clears old seeded data and old default New Delhi city)
   try {
-    localStorage.removeItem('respira.v1.events');
-    localStorage.removeItem('respira.v1.checkIns');
-    localStorage.removeItem('respira.v1.airQuality');
-    localStorage.removeItem('respira.v1.profile');
+    for (const v of ['v1', 'v2']) {
+      localStorage.removeItem(`respira.${v}.events`);
+      localStorage.removeItem(`respira.${v}.checkIns`);
+      localStorage.removeItem(`respira.${v}.airQuality`);
+      localStorage.removeItem(`respira.${v}.profile`);
+    }
   } catch {
     // Ignore storage access errors
   }

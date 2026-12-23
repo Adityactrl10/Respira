@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CloudFog,
+  LocateFixed,
   Mic,
   Moon,
   RefreshCw,
@@ -31,7 +32,9 @@ interface SummaryViewProps {
   airQuality: DailyAirQuality[];
   profile: PatientProfile;
   isFetchingAqi: boolean;
+  aqiError: string | null;
   onRefreshAqi: (city: string) => void;
+  onUseLiveLocation: () => void;
   onNavigate: (tab: NavTab) => void;
   onClearData: () => void;
 }
@@ -42,7 +45,9 @@ export function SummaryView({
   airQuality,
   profile,
   isFetchingAqi,
+  aqiError,
   onRefreshAqi,
+  onUseLiveLocation,
   onNavigate,
   onClearData,
 }: SummaryViewProps) {
@@ -207,24 +212,37 @@ export function SummaryView({
 
         {/* Live AQI Card */}
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 hover:border-slate-700 transition">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-              Air Quality
+              Live Air Quality
             </span>
-            <button
-              onClick={() => onRefreshAqi(profile.city)}
-              disabled={isFetchingAqi}
-              className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3 w-3 ${isFetchingAqi ? 'animate-spin' : ''}`} />
-              Live
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={onUseLiveLocation}
+                disabled={isFetchingAqi}
+                title="Detect my current GPS location"
+                className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 cursor-pointer disabled:opacity-50"
+              >
+                <LocateFixed className="h-3 w-3" />
+                GPS
+              </button>
+              <button
+                onClick={() => (profile.city ? onRefreshAqi(profile.city) : onUseLiveLocation())}
+                disabled={isFetchingAqi}
+                className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${isFetchingAqi ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2.5">
             <span className={`text-4xl font-bold tabular-nums ${aqiMeta?.colorClass ?? 'text-white'}`}>
               {latestAqi ? Math.round(latestAqi.usAqi) : '--'}
             </span>
-            <span className="text-xs text-slate-400">US AQI</span>
+            <span className="text-xs text-slate-400" title="Standard 0–500 EPA Air Quality Index scale">
+              AQI
+            </span>
             {aqiMeta && (
               <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${aqiMeta.badgeClass}`}>
                 {aqiMeta.label}
@@ -232,10 +250,15 @@ export function SummaryView({
             )}
           </div>
           <p className="mt-2 text-xs text-slate-400 flex items-center gap-1.5">
-            <CloudFog className="h-3.5 w-3.5 text-slate-500" />
-            PM2.5: {latestAqi ? `${Math.round(latestAqi.pm25)} µg/m³` : '--'} ·{' '}
-            {latestAqi?.cityLabel ?? profile.city}
+            <CloudFog className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+            <span className="truncate">
+              PM2.5: {latestAqi ? `${Math.round(latestAqi.pm25)} µg/m³` : '--'} ·{' '}
+              {latestAqi?.cityLabel || profile.city || 'Tap GPS for live location'}
+            </span>
           </p>
+          {aqiError && (
+            <p className="mt-1.5 text-[10px] text-amber-300 leading-snug">{aqiError}</p>
+          )}
         </div>
       </div>
 

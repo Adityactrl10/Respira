@@ -484,7 +484,7 @@ export function detectRedFlags(
     alerts.push({
       id: 'aqi-trigger',
       severity: latestAqi.usAqi >= 150 ? 'critical' : 'warning',
-      title: `Poor air quality alert (US AQI ${Math.round(latestAqi.usAqi)})`,
+      title: `Poor air quality alert (AQI ${Math.round(latestAqi.usAqi)})`,
       detail: `PM2.5 is currently ${Math.round(latestAqi.pm25)} µg/m³ in ${latestAqi.cityLabel}.`,
       recommendation: 'Keep windows closed, consider indoor air filtration, and limit strenuous outdoor activity.',
     });
