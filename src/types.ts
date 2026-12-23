@@ -1,0 +1,102 @@
+export type SoundLabel = 'cough' | 'throat_clear' | 'speech' | 'silence';
+
+export interface CoughEvent {
+  id: string;
+  /** Epoch milliseconds */
+  timestamp: number;
+  /** Classifier confidence in [0, 1] */
+  confidence: number;
+  /** Source of the event */
+  source: 'live' | 'demo' | 'seed';
+  /** Acoustic label */
+  label: 'cough' | 'throat_clear';
+}
+
+export interface CoughBout {
+  id: string;
+  startTime: number;
+  endTime: number;
+  eventCount: number;
+  peakConfidence: number;
+  isNighttime: boolean;
+}
+
+export type TriggerTag =
+  | 'Air pollution'
+  | 'Cold weather'
+  | 'Dust or allergens'
+  | 'Exercise'
+  | 'Pollen'
+  | 'Smoke';
+
+export interface CheckInEntry {
+  id: string;
+  timestamp: number;
+  /** 1 = all of the time (worst), 5 = none (best) */
+  frequencyScore: number;
+  /** 1 = all of the time (worst), 5 = none (best) */
+  sleepDisruptionScore: number;
+  /** 1 = all of the time (worst), 5 = none (best) */
+  dailyTaskImpactScore: number;
+  /** 1 = none of the time (worst), 5 = all of the time (best) */
+  energyScore: number;
+  triggers: TriggerTag[];
+  tookMedication: boolean;
+  notes: string;
+}
+
+export interface DailyAirQuality {
+  /** Local YYYY-MM-DD key */
+  dateKey: string;
+  pm25: number;
+  pm10: number;
+  humidity: number;
+  temperatureC: number;
+  usAqi: number;
+  source: 'live' | 'fallback';
+  cityLabel: string;
+}
+
+export interface LiveClassification {
+  label: SoundLabel;
+  confidence: number;
+  probabilities: Record<SoundLabel, number>;
+  rmsEnergy: number;
+  centroidHz: number;
+  timestamp: number;
+}
+
+export interface PatientProfile {
+  name: string;
+  age: number;
+  condition: string;
+  sleepStartHour: number;
+  sleepEndHour: number;
+  city: string;
+}
+
+export interface RedFlagAlert {
+  id: string;
+  severity: 'warning' | 'critical';
+  title: string;
+  detail: string;
+  recommendation: string;
+}
+
+export interface FlareRiskSummary {
+  score: number; // 0-100
+  level: 'Low' | 'Moderate' | 'Elevated' | 'High';
+  reasons: string[];
+}
+
+export interface PeriodReport {
+  title: string;
+  currentCount: number;
+  previousCount: number;
+  currentBouts: number;
+  percentageChange: number;
+  peakWindow: string;
+  nighttimeSharePct: number;
+}
+
+export type NavTab = 'summary' | 'tracker' | 'checkin' | 'trends' | 'report';
