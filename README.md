@@ -13,7 +13,7 @@ Built as a cross-platform web app so patients and judges can run it directly in 
   - Real-time waveform + FFT spectral/impulse screening inside the browser (zero raw audio ever leaves the device).
   - Configurable **confidence threshold** and **debounce cooldown** (prevents overlapping-window double counting).
   - **Cough bout clustering** (groups coughs within 8 seconds into clinical bouts).
-  - **Noisy-Venue Demo Mode** with one-click synthetic cough bout, single cough, throat-clear, and speech samples for reliable live presentations.
+  - **Real-only local readings** — zero fake or pre-seeded cough events; every recorded event comes directly from your live microphone or user check-in.
 - **Weekly Burden Check-In:** Structured quality-of-life survey (bout frequency, sleep disruption, daily task interference, energy, suspected triggers, medication adherence, and doctor notes).
 - **Trends & Environmental Correlation:**
   - Exact hour-aligned daily chart, 7-day daytime vs. nighttime split, and 30-day **Cough Bouts vs. PM2.5** overlay.

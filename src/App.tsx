@@ -7,7 +7,7 @@ import { SummaryView } from './components/SummaryView';
 import { TrendsView } from './components/TrendsView';
 import { detectRedFlags } from './lib/analytics';
 import { fetchLiveAirQuality } from './lib/aqi';
-import { loadState, resetToSeedData, saveState, type RespiraState } from './lib/storage';
+import { clearAllLocalData, loadState, saveState, type RespiraState } from './lib/storage';
 import type { CheckInEntry, CoughEvent, NavTab } from './types';
 
 export default function App() {
@@ -65,8 +65,14 @@ export default function App() {
     });
   }, []);
 
-  const handleResetSeed = useCallback(() => {
-    setState(resetToSeedData());
+  const handleClearData = useCallback(() => {
+    setState((prev) => clearAllLocalData(prev.profile));
+  }, []);
+
+  // Fetch real live air quality on initial load
+  useEffect(() => {
+    void handleRefreshAqi(state.profile.city);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -89,7 +95,7 @@ export default function App() {
               isFetchingAqi={isFetchingAqi}
               onRefreshAqi={handleRefreshAqi}
               onNavigate={setActiveTab}
-              onResetSeed={handleResetSeed}
+              onClearData={handleClearData}
             />
           )}
 

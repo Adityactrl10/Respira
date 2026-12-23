@@ -3,12 +3,10 @@ import {
   Activity,
   Mic,
   MicOff,
-  Play,
   ShieldCheck,
   Sliders,
-  Volume2,
 } from 'lucide-react';
-import { RespiraAudioEngine, playSyntheticTestTone } from '../lib/audioEngine';
+import { RespiraAudioEngine } from '../lib/audioEngine';
 import { BOUT_GAP_MS } from '../lib/analytics';
 import type { CoughEvent, LiveClassification, SoundLabel } from '../types';
 
@@ -34,7 +32,7 @@ const LABEL_META: Record<SoundLabel, { text: string; bar: string; badge: string 
     badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
   },
   silence: {
-    text: 'Quiet Room',
+    text: 'Idle / Quiet',
     bar: 'bg-slate-600',
     badge: 'bg-slate-700/40 text-slate-300 border-slate-600/40',
   },
@@ -54,12 +52,12 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
   const [sessionBouts, setSessionBouts] = useState(0);
   const lastCoughTimeRef = useRef<number>(0);
   const [liveLog, setLiveLog] = useState<
-    Array<{ id: string; time: string; label: string; confidence: number; source: string }>
+    Array<{ id: string; time: string; label: string; confidence: number }>
   >([]);
   const [classification, setClassification] = useState<LiveClassification>({
     label: 'silence',
-    confidence: 0.92,
-    probabilities: { cough: 0.02, throat_clear: 0.02, speech: 0.04, silence: 0.92 },
+    confidence: 0,
+    probabilities: { cough: 0, throat_clear: 0, speech: 0, silence: 0 },
     rmsEnergy: 0,
     centroidHz: 0,
     timestamp: Date.now(),
@@ -97,7 +95,6 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
     ctx.fillStyle = '#091120';
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle grid line
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -105,7 +102,6 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
     ctx.lineTo(width, height / 2);
     ctx.stroke();
 
-    // Live waveform
     ctx.strokeStyle = isCough ? '#fb7185' : '#22d3ee';
     ctx.lineWidth = 2.2;
     ctx.beginPath();
@@ -119,26 +115,20 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
     ctx.stroke();
   };
 
-  const registerDetection = (
-    label: 'cough' | 'throat_clear',
-    confidence: number,
-    source: 'live' | 'demo'
-  ) => {
+  const registerDetection = (confidence: number) => {
     const now = Date.now();
-    if (label === 'cough') {
-      const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
-      lastCoughTimeRef.current = now;
-      setSessionCoughs((c) => c + 1);
-      if (isNewBout) setSessionBouts((b) => b + 1);
+    const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
+    lastCoughTimeRef.current = now;
+    setSessionCoughs((c) => c + 1);
+    if (isNewBout) setSessionBouts((b) => b + 1);
 
-      onRecordEvent({
-        id: `${source}-${now}-${Math.random().toString(36).slice(2, 6)}`,
-        timestamp: now,
-        confidence,
-        source,
-        label,
-      });
-    }
+    onRecordEvent({
+      id: `live-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: now,
+      confidence,
+      source: 'live',
+      label: 'cough',
+    });
 
     setLiveLog((prev) => [
       {
@@ -148,11 +138,10 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
           minute: '2-digit',
           second: '2-digit',
         }),
-        label: label === 'cough' ? 'Cough logged' : 'Throat clear (ignored)',
+        label: 'Cough logged',
         confidence: Math.round(confidence * 100),
-        source: source === 'demo' ? 'Demo' : 'Mic',
       },
-      ...prev.slice(0, 11),
+      ...prev.slice(0, 14),
     ]);
   };
 
@@ -179,72 +168,17 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
           now - lastTriggerRef.current >= cooldownRef.current
         ) {
           lastTriggerRef.current = now;
-          registerDetection('cough', cls.confidence, 'live');
+          registerDetection(cls.confidence);
         }
       });
       setIsListening(true);
     } catch (err) {
       setError(
         err instanceof Error
-          ? `Microphone unavailable: ${err.message}. You can still use Noisy-Venue Demo Mode below!`
-          : 'Could not access microphone. Try Noisy-Venue Demo Mode below.'
+          ? `Microphone unavailable: ${err.message}`
+          : 'Could not access microphone.'
       );
       setIsListening(false);
-    }
-  };
-
-  const triggerDemoSample = (kind: 'cough_bout' | 'single_cough' | 'throat_clear' | 'speech') => {
-    if (kind === 'cough_bout') {
-      // Simulate 3 rapid coughs inside 1 clinical bout (spaced 1.2s apart)
-      [0, 1200, 2400].forEach((delay, idx) => {
-        window.setTimeout(() => {
-          playSyntheticTestTone('cough');
-          const conf = 0.78 + Math.random() * 0.17;
-          setClassification({
-            label: 'cough',
-            confidence: conf,
-            probabilities: { cough: conf, throat_clear: (1 - conf) * 0.5, speech: (1 - conf) * 0.3, silence: (1 - conf) * 0.2 },
-            rmsEnergy: 0.26,
-            centroidHz: 1180 + idx * 45,
-            timestamp: Date.now(),
-          });
-          registerDetection('cough', conf, 'demo');
-        }, delay);
-      });
-      return;
-    }
-
-    playSyntheticTestTone(kind === 'single_cough' ? 'cough' : kind);
-    if (kind === 'single_cough') {
-      const conf = 0.84;
-      setClassification({
-        label: 'cough',
-        confidence: conf,
-        probabilities: { cough: conf, throat_clear: 0.09, speech: 0.05, silence: 0.02 },
-        rmsEnergy: 0.24,
-        centroidHz: 1120,
-        timestamp: Date.now(),
-      });
-      registerDetection('cough', conf, 'demo');
-    } else if (kind === 'throat_clear') {
-      setClassification({
-        label: 'throat_clear',
-        confidence: 0.76,
-        probabilities: { cough: 0.12, throat_clear: 0.76, speech: 0.09, silence: 0.03 },
-        rmsEnergy: 0.14,
-        centroidHz: 620,
-        timestamp: Date.now(),
-      });
-      registerDetection('throat_clear', 0.76, 'demo');
-    } else {
-      setClassification({
-        label: 'speech',
-        confidence: 0.81,
-        probabilities: { cough: 0.06, throat_clear: 0.09, speech: 0.81, silence: 0.04 },
-        rmsEnergy: 0.11,
-        centroidHz: 710,
-        timestamp: Date.now(),
-      });
     }
   };
 
@@ -263,7 +197,7 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight">Live Acoustic Monitor</h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Real-time on-device screening with debounce cooldown & bout clustering
+            Real microphone readings only — with debounce cooldown & bout clustering
           </p>
         </div>
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-medium self-start">
@@ -284,7 +218,9 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
           <div className="flex items-center justify-between flex-wrap gap-3">
             <div className="flex items-center gap-3">
               <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${activeMeta.badge}`}>
-                {activeMeta.text} · {Math.round(classification.confidence * 100)}%
+                {isListening
+                  ? `${activeMeta.text} · ${Math.round(classification.confidence * 100)}%`
+                  : 'Microphone Off'}
               </span>
               <span className="text-xs font-mono text-slate-400">
                 Centroid: {classification.centroidHz} Hz
@@ -380,78 +316,36 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
           </div>
         </div>
 
-        {/* Noisy-Venue Demo Mode + Live Event Feed */}
-        <div className="space-y-5">
-          <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 space-y-3">
-            <div className="flex items-center gap-2">
-              <Volume2 className="h-4 w-4 text-cyan-400" />
-              <h3 className="text-sm font-semibold text-white">Noisy-Venue Demo Mode</h3>
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Presenting in a loud auditorium? Trigger calibrated sample events to demonstrate bout clustering and false-positive rejection.
-            </p>
-            <div className="grid grid-cols-1 gap-2 pt-1">
-              <button
-                onClick={() => triggerDemoSample('cough_bout')}
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs font-semibold hover:bg-rose-500/25 transition cursor-pointer"
-              >
-                <span>Simulate 3-Cough Bout</span>
-                <Play className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => triggerDemoSample('single_cough')}
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-200 text-xs font-medium hover:bg-slate-700/80 transition cursor-pointer"
-              >
-                <span>Single Cough Event</span>
-                <Play className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => triggerDemoSample('throat_clear')}
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-xs font-medium hover:bg-amber-500/20 transition cursor-pointer"
-              >
-                <span>Throat Clear (Rejected)</span>
-                <Play className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => triggerDemoSample('speech')}
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-sky-500/10 border border-sky-500/25 text-sky-200 text-xs font-medium hover:bg-sky-500/20 transition cursor-pointer"
-              >
-                <span>Speech Sample (Ignored)</span>
-                <Play className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800">
-            <h3 className="text-sm font-semibold text-white mb-3">Recent Detection Log</h3>
-            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-              {liveLog.length === 0 ? (
-                <p className="text-xs text-slate-500 py-4 text-center">
-                  Start the mic or click a demo sample above.
-                </p>
-              ) : (
-                liveLog.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-slate-800/50 border border-slate-800"
-                  >
-                    <div>
-                      <span className="text-slate-200 font-medium">{item.label}</span>
-                      <span className="block text-[10px] text-slate-500 font-mono">
-                        {item.time} · {item.source}
-                      </span>
-                    </div>
-                    <span className="font-mono text-cyan-300">{item.confidence}%</span>
+        {/* Live Detection Feed */}
+        <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 flex flex-col">
+          <h3 className="text-sm font-semibold text-white mb-3">Live Detection Log</h3>
+          <div className="space-y-2 max-h-96 overflow-y-auto pr-1 flex-1">
+            {liveLog.length === 0 ? (
+              <p className="text-xs text-slate-500 py-8 text-center">
+                No cough events detected yet. Click <strong>Start Microphone</strong> to begin real-time monitoring.
+              </p>
+            ) : (
+              liveLog.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-slate-800/50 border border-slate-800"
+                >
+                  <div>
+                    <span className="text-slate-200 font-medium">{item.label}</span>
+                    <span className="block text-[10px] text-slate-500 font-mono">
+                      {item.time} · Mic
+                    </span>
                   </div>
-                ))
-              )}
-            </div>
+                  <span className="font-mono text-cyan-300">{item.confidence}%</span>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>
 
       <p className="text-[11px] text-slate-500 leading-relaxed">
-        *Hackathon prototype note:* The live microphone screener uses an on-device Web Audio spectral/impulse heuristic (not a certified medical device) and keeps the architecture modular so a validated ML classifier (e.g., YAMNet / fine-tuned cough model) can be plugged in directly.
+        *Prototype note:* Every logged cough comes exclusively from your live microphone via an on-device Web Audio spectral/impulse heuristic (not a certified medical device). Zero synthetic or pre-seeded readings are recorded.
       </p>
     </div>
   );

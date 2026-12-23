@@ -7,7 +7,7 @@ export interface CoughEvent {
   /** Classifier confidence in [0, 1] */
   confidence: number;
   /** Source of the event */
-  source: 'live' | 'demo' | 'seed';
+  source: 'live';
   /** Acoustic label */
   label: 'cough' | 'throat_clear';
 }

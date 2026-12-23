@@ -33,7 +33,7 @@ interface SummaryViewProps {
   isFetchingAqi: boolean;
   onRefreshAqi: (city: string) => void;
   onNavigate: (tab: NavTab) => void;
-  onResetSeed: () => void;
+  onClearData: () => void;
 }
 
 export function SummaryView({
@@ -44,7 +44,7 @@ export function SummaryView({
   isFetchingAqi,
   onRefreshAqi,
   onNavigate,
-  onResetSeed,
+  onClearData,
 }: SummaryViewProps) {
   const { todayCount, weekAvgPerDay, monthAvgPerDay } = getCalendarAverages(events);
   const reports = buildPeriodReports(events, profile);
@@ -93,11 +93,11 @@ export function SummaryView({
             Start Live Tracking
           </button>
           <button
-            onClick={onResetSeed}
-            title="Restore sample 30-day demo data"
+            onClick={onClearData}
+            title="Clear all locally stored readings"
             className="px-3 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-300 text-xs font-medium hover:bg-slate-700/80 transition cursor-pointer"
           >
-            Reset Demo
+            Clear Data
           </button>
         </div>
       </div>

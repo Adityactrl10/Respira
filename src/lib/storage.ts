@@ -1,11 +1,11 @@
 import type { CheckInEntry, CoughEvent, DailyAirQuality, PatientProfile } from '../types';
-import { DEFAULT_PROFILE, generateSeedDataset } from './seedData';
+import { DEFAULT_PROFILE } from './seedData';
 
 const STORAGE_KEYS = {
-  events: 'respira.v1.events',
-  checkIns: 'respira.v1.checkIns',
-  airQuality: 'respira.v1.airQuality',
-  profile: 'respira.v1.profile',
+  events: 'respira.v2.events',
+  checkIns: 'respira.v2.checkIns',
+  airQuality: 'respira.v2.airQuality',
+  profile: 'respira.v2.profile',
 } as const;
 
 export interface RespiraState {
@@ -25,26 +25,26 @@ function safeParse<T>(raw: string | null): T | null {
 }
 
 export function loadState(): RespiraState {
+  // Remove legacy v1 seeded storage keys if present
+  try {
+    localStorage.removeItem('respira.v1.events');
+    localStorage.removeItem('respira.v1.checkIns');
+    localStorage.removeItem('respira.v1.airQuality');
+    localStorage.removeItem('respira.v1.profile');
+  } catch {
+    // Ignore storage access errors
+  }
+
   const savedEvents = safeParse<CoughEvent[]>(localStorage.getItem(STORAGE_KEYS.events));
   const savedCheckIns = safeParse<CheckInEntry[]>(localStorage.getItem(STORAGE_KEYS.checkIns));
   const savedAqi = safeParse<DailyAirQuality[]>(localStorage.getItem(STORAGE_KEYS.airQuality));
   const savedProfile = safeParse<PatientProfile>(localStorage.getItem(STORAGE_KEYS.profile));
 
-  if (savedEvents && savedCheckIns && savedAqi && savedProfile) {
-    return {
-      events: savedEvents,
-      checkIns: savedCheckIns,
-      airQuality: savedAqi,
-      profile: savedProfile,
-    };
-  }
-
-  const seed = generateSeedDataset();
   const initial: RespiraState = {
-    events: seed.events,
-    checkIns: seed.checkIns,
-    airQuality: seed.airQuality,
-    profile: DEFAULT_PROFILE,
+    events: savedEvents ?? [],
+    checkIns: savedCheckIns ?? [],
+    airQuality: savedAqi ?? [],
+    profile: savedProfile ?? DEFAULT_PROFILE,
   };
   saveState(initial);
   return initial;
@@ -59,18 +59,6 @@ export function saveState(state: RespiraState): void {
   } catch {
     // Ignore storage quota errors in private browsing
   }
-}
-
-export function resetToSeedData(): RespiraState {
-  const seed = generateSeedDataset();
-  const next: RespiraState = {
-    events: seed.events,
-    checkIns: seed.checkIns,
-    airQuality: seed.airQuality,
-    profile: DEFAULT_PROFILE,
-  };
-  saveState(next);
-  return next;
 }
 
 export function clearAllLocalData(profile: PatientProfile): RespiraState {

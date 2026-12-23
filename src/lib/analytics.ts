@@ -370,6 +370,14 @@ export function computeFlareRisk(
   profile: PatientProfile,
   now = new Date()
 ): FlareRiskSummary {
+  if (onlyCoughs(events).length === 0 && checkIns.length === 0) {
+    return {
+      score: 0,
+      level: 'Low',
+      reasons: ['No real cough readings or check-ins recorded yet. Start live tracking to build your baseline.'],
+    };
+  }
+
   const aqiMap = new Map(airQualityHistory.map((a) => [a.dateKey, a]));
   const series = getDailySeries(events, aqiMap, 14, profile, now);
   const recent3 = series.slice(-3);
