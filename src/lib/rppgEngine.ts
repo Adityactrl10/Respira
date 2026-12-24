@@ -23,6 +23,7 @@ export interface RppgSample {
 
 export type RppgHint =
   | 'ok'
+  | 'no_face'
   | 'no_skin'
   | 'too_dark'
   | 'too_bright'
@@ -257,6 +258,27 @@ export class RespiraRppgEngine {
     this.smoothedHr = null;
     this.smoothedRr = null;
     this.badSkinFrames = 0;
+  }
+
+  reportNoFace(): RppgEstimate {
+    this.badSkinFrames += 1;
+    // Immediately wipe stale readings when the face leaves view (lips/nose/ears/blanket!)
+    if (this.badSkinFrames >= 5) {
+      this.samples = [];
+      this.smoothedHr = null;
+      this.smoothedRr = null;
+    }
+    return {
+      elapsedSec: 0,
+      fps: 0,
+      heartRateBpm: null,
+      breathingRateRpm: null,
+      signalQualityPct: 0,
+      skinPct: 0,
+      pulseWave: [],
+      breathWave: [],
+      lightingHint: 'no_face',
+    };
   }
 
   pushRoiStats(

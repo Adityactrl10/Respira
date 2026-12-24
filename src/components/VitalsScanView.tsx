@@ -4,15 +4,14 @@ import {
   CameraOff,
   CheckCircle2,
   HeartPulse,
+  Loader2,
   RefreshCw,
+  ScanFace,
   ShieldCheck,
   Wind,
 } from 'lucide-react';
-import {
-  extractSkinRoiStats,
-  RespiraRppgEngine,
-  type RppgEstimate,
-} from '../lib/rppgEngine';
+import { ForeheadTracker, type Point2D } from '../lib/faceForehead';
+import { RespiraRppgEngine, type RppgEstimate } from '../lib/rppgEngine';
 import type { VitalsReading } from '../types';
 
 interface VitalsScanViewProps {
@@ -22,20 +21,63 @@ interface VitalsScanViewProps {
 
 const SCAN_TARGET_SEC = 25;
 
+/**
+ * Maps a normalized [0,1] video landmark coordinate into the visible container
+ * pixels taking CSS `object-cover` cropping and optional horizontal mirroring into account.
+ */
+function mapLandmarkToOverlay(
+  pt: Point2D,
+  videoW: number,
+  videoH: number,
+  overlayW: number,
+  overlayH: number,
+  mirrored: boolean
+): { x: number; y: number } {
+  const videoAspect = videoW / Math.max(1, videoH);
+  const boxAspect = overlayW / Math.max(1, overlayH);
+
+  let renderW: number;
+  let renderH: number;
+  let offsetX: number;
+  let offsetY: number;
+
+  if (videoAspect > boxAspect) {
+    renderH = overlayH;
+    renderW = overlayH * videoAspect;
+    offsetX = (overlayW - renderW) / 2;
+    offsetY = 0;
+  } else {
+    renderW = overlayW;
+    renderH = overlayW / Math.max(0.01, videoAspect);
+    offsetX = 0;
+    offsetY = (overlayH - renderH) / 2;
+  }
+
+  const nx = mirrored ? 1 - pt.x : pt.x;
+  return {
+    x: offsetX + nx * renderW,
+    y: offsetY + pt.y * renderH,
+  };
+}
+
 export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pulseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const breathCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const engineRef = useRef<RespiraRppgEngine>(new RespiraRppgEngine());
+  const trackerRef = useRef<ForeheadTracker>(new ForeheadTracker());
   const startMsRef = useRef<number>(0);
 
   const [isScanning, setIsScanning] = useState(false);
+  const [isLoadingModel, setIsLoadingModel] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [faceLocked, setFaceLocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState(false);
   const [estimate, setEstimate] = useState<RppgEstimate>({
@@ -47,8 +89,71 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
     skinPct: 0,
     pulseWave: [],
     breathWave: [],
-    lightingHint: 'no_skin',
+    lightingHint: 'no_face',
   });
+
+  const isMirrored = facingMode === 'user' && !selectedDeviceId;
+
+  const clearOverlay = () => {
+    const oc = overlayCanvasRef.current;
+    if (!oc) return;
+    const ctx = oc.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, oc.width, oc.height);
+  };
+
+  const drawForeheadOverlay = (
+    polygon: Point2D[] | null,
+    skinPct: number,
+    video: HTMLVideoElement,
+    mirrored: boolean
+  ) => {
+    const oc = overlayCanvasRef.current;
+    if (!oc) return;
+    const rect = oc.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
+    if (oc.width !== w || oc.height !== h) {
+      oc.width = w;
+      oc.height = h;
+    }
+
+    const ctx = oc.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+
+    if (!polygon || video.videoWidth === 0 || video.videoHeight === 0) return;
+
+    const mapped = polygon.map((p) =>
+      mapLandmarkToOverlay(p, video.videoWidth, video.videoHeight, w, h, mirrored)
+    );
+
+    const ok = skinPct >= 40;
+    ctx.beginPath();
+    mapped.forEach((p, idx) => {
+      if (idx === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.closePath();
+
+    ctx.fillStyle = ok ? 'rgba(52, 211, 153, 0.22)' : 'rgba(251, 113, 133, 0.22)';
+    ctx.fill();
+    ctx.strokeStyle = ok ? '#34d399' : '#fb7185';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Small label above polygon
+    const topPt = mapped.reduce((best, cur) => (cur.y < best.y ? cur : best), mapped[0]);
+    const label = ok ? `Forehead Locked · ${skinPct}%` : `Forehead Obscured · ${skinPct}%`;
+    ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif';
+    const textW = ctx.measureText(label).width;
+    const lx = Math.max(8, Math.min(w - textW - 18, topPt.x - textW / 2 - 5));
+    const ly = Math.max(8, topPt.y - 26);
+
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.8)';
+    ctx.fillRect(lx, ly, textW + 10, 19);
+    ctx.fillStyle = ok ? '#6ee7b7' : '#fda4af';
+    ctx.fillText(label, lx + 5, ly + 13);
+  };
 
   const stopScan = () => {
     if (rafRef.current !== null) {
@@ -64,6 +169,8 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    clearOverlay();
+    setFaceLocked(false);
     setIsScanning(false);
   };
 
@@ -78,7 +185,11 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
 
   useEffect(() => {
     void refreshCameraList();
-    return () => stopScan();
+    return () => {
+      stopScan();
+      trackerRef.current.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const drawWave = (
@@ -116,8 +227,21 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
   const startScan = async (overrideFacing?: 'user' | 'environment', overrideDeviceId?: string) => {
     setError(null);
     setSavedBanner(false);
+    setIsLoadingModel(true);
+
+    // Fail closed: require real neural face landmarks before sampling any pixel!
+    const modelReady = await trackerRef.current.ensureLoaded();
+    setIsLoadingModel(false);
+    if (!modelReady) {
+      setError(
+        'Could not load the MediaPipe Face Landmarker model (internet connection required on first load). Scan blocked to prevent false readings.'
+      );
+      return;
+    }
+
     const activeFacing = overrideFacing ?? facingMode;
     const activeDeviceId = overrideDeviceId ?? selectedDeviceId;
+    const mirrorFlag = activeFacing === 'user' && !activeDeviceId;
 
     try {
       const videoConstraints: MediaTrackConstraints = activeDeviceId
@@ -150,40 +274,43 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       setIsScanning(true);
 
       let lastUiUpdate = 0;
+      let lastVideoTime = -1;
 
       const loop = () => {
         const v = videoRef.current;
         const c = sampleCanvasRef.current;
         if (!v || !c || !streamRef.current) return;
 
-        if (v.readyState >= 2) {
-          const ctx = c.getContext('2d', { willReadFrequently: true });
-          if (ctx) {
-            // Draw video and extract centered forehead/upper-face ROI (30%–70% X, 18%–45% Y)
-            ctx.drawImage(v, 0, 0, c.width, c.height);
-            const rx = Math.floor(c.width * 0.32);
-            const ry = Math.floor(c.height * 0.2);
-            const rw = Math.floor(c.width * 0.36);
-            const rh = Math.floor(c.height * 0.24);
-            const img = ctx.getImageData(rx, ry, rw, rh).data;
-            const roi = extractSkinRoiStats(img);
-            const tSec = (performance.now() - startMsRef.current) / 1000;
-            const est = engineRef.current.pushRoiStats(
-              tSec,
-              roi.r,
-              roi.g,
-              roi.b,
-              roi.skinPct,
-              roi.brightness
-            );
+        if (v.readyState >= 2 && v.currentTime !== lastVideoTime) {
+          lastVideoTime = v.currentTime;
+          const nowMs = performance.now();
+          const tSec = (nowMs - startMsRef.current) / 1000;
 
-            const now = performance.now();
-            if (now - lastUiUpdate >= 180) {
-              lastUiUpdate = now;
-              setEstimate(est);
-              drawWave(pulseCanvasRef.current, est.pulseWave, '#fb7185');
-              drawWave(breathCanvasRef.current, est.breathWave, '#38bdf8');
-            }
+          const fh = trackerRef.current.detectAndSample(v, c, nowMs);
+          let est: RppgEstimate;
+
+          if (!fh) {
+            drawForeheadOverlay(null, 0, v, mirrorFlag);
+            est = engineRef.current.reportNoFace();
+            setFaceLocked(false);
+          } else {
+            drawForeheadOverlay(fh.polygon, fh.skinPct, v, mirrorFlag);
+            setFaceLocked(fh.skinPct >= 40);
+            est = engineRef.current.pushRoiStats(
+              tSec,
+              fh.r,
+              fh.g,
+              fh.b,
+              fh.skinPct,
+              fh.brightness
+            );
+          }
+
+          if (nowMs - lastUiUpdate >= 160) {
+            lastUiUpdate = nowMs;
+            setEstimate(est);
+            drawWave(pulseCanvasRef.current, est.pulseWave, '#fb7185');
+            drawWave(breathCanvasRef.current, est.breathWave, '#38bdf8');
           }
         }
 
@@ -195,7 +322,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       setError(
         err instanceof Error
           ? `Camera unavailable: ${err.message}`
-          : 'Could not access front camera.'
+          : 'Could not access camera.'
       );
       stopScan();
     }
@@ -219,8 +346,10 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
 
   const progressPct = Math.min(100, Math.round((estimate.elapsedSec / SCAN_TARGET_SEC) * 100));
   const hintText =
-    estimate.lightingHint === 'no_skin'
-      ? `No face/skin detected in box (${estimate.skinPct}% skin match) — align your forehead`
+    estimate.lightingHint === 'no_face'
+      ? 'No frontal face detected — look straight at the camera (ignores lips, nose, ears, blankets)'
+      : estimate.lightingHint === 'no_skin'
+      ? `Forehead covered or shadowed (${estimate.skinPct}% skin) — move hair aside`
       : estimate.lightingHint === 'too_dark'
       ? 'Too dark — face a window or bright light'
       : estimate.lightingHint === 'too_bright'
@@ -228,13 +357,14 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       : estimate.lightingHint === 'too_much_motion'
       ? 'Too much movement — hold your head still'
       : estimate.lightingHint === 'ok'
-      ? 'Signal locked — hold still & breathe normally'
+      ? 'Forehead pulse locked — stay still & breathe normally'
       : estimate.lightingHint === 'calibrating'
-      ? `Skin detected (${estimate.skinPct}%) — calibrating pulse (~7 seconds)…`
+      ? 'Forehead locked — calibrating pulse signal (~7 seconds)…'
       : 'Weak pulse signal — improve lighting and hold still';
 
   const canSave =
     isScanning &&
+    faceLocked &&
     estimate.heartRateBpm !== null &&
     estimate.signalQualityPct >= 35 &&
     estimate.skinPct >= 40;
@@ -249,13 +379,25 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
             Contactless Vitals Scan
           </h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            On-device camera <strong>POS rPPG</strong> estimates resting Heart Rate & Breathing Rate — no wearable or API key
+            <strong>MediaPipe Face Landmarker</strong> (478 points) locks strictly onto your forehead for <strong>POS rPPG</strong>
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-medium self-start">
-          <ShieldCheck className="h-3.5 w-3.5" />
-          0 video bytes uploaded
-        </span>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <span
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold ${
+              isScanning && faceLocked
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                : 'bg-slate-800 border-slate-700 text-slate-300'
+            }`}
+          >
+            <ScanFace className="h-3.5 w-3.5" />
+            {isScanning ? (faceLocked ? 'Forehead Locked' : 'No Face') : 'Face Guard On'}
+          </span>
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-medium">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            0 video uploaded
+          </span>
+        </div>
       </div>
 
       {savedBanner && (
@@ -272,55 +414,41 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-        {/* Camera + ROI Guide */}
+        {/* Camera + Live Forehead Polygon Overlay */}
         <div className="xl:col-span-2 p-6 rounded-2xl bg-slate-900/75 border border-slate-800 space-y-5">
           <div className="relative w-full aspect-video max-h-80 rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 flex items-center justify-center">
             <video
               ref={videoRef}
               playsInline
               muted
-              className={`w-full h-full object-cover ${
-                facingMode === 'user' && !selectedDeviceId ? 'scale-x-[-1]' : ''
-              } ${isScanning ? 'opacity-100' : 'opacity-20'}`}
+              className={`w-full h-full object-cover ${isMirrored ? 'scale-x-[-1]' : ''} ${
+                isScanning ? 'opacity-100' : 'opacity-20'
+              }`}
             />
-            {/* Forehead ROI Guide Box (matches exact 32%/20%/36%/24% sampling region) */}
-            <div className="pointer-events-none absolute inset-0">
-              <div
-                style={{ left: '32%', top: '20%', width: '36%', height: '24%' }}
-                className={`absolute rounded-xl border-2 border-dashed flex items-end justify-center pb-1 transition-colors ${
-                  !isScanning
-                    ? 'border-cyan-400/80 shadow-[0_0_20px_rgba(34,211,238,0.2)]'
-                    : estimate.skinPct >= 40
-                    ? 'border-emerald-400 shadow-[0_0_20px_rgba(52,211,153,0.3)]'
-                    : 'border-rose-400 shadow-[0_0_20px_rgba(251,113,133,0.3)]'
-                }`}
-              >
-                <span
-                  className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
-                    !isScanning
-                      ? 'text-cyan-200 bg-slate-950/75'
-                      : estimate.skinPct >= 40
-                      ? 'text-emerald-200 bg-emerald-950/80'
-                      : 'text-rose-200 bg-rose-950/80'
-                  }`}
-                >
-                  {isScanning
-                    ? estimate.skinPct >= 40
-                      ? `Skin OK · ${estimate.skinPct}%`
-                      : `No Skin · ${estimate.skinPct}%`
-                    : 'Forehead ROI'}
-                </span>
-              </div>
-            </div>
+            <canvas
+              ref={overlayCanvasRef}
+              className="pointer-events-none absolute inset-0 w-full h-full"
+            />
             {!isScanning && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center px-4">
-                <Camera className="h-8 w-8 text-slate-400" />
-                <p className="text-sm text-slate-300 font-medium">
-                  Sit facing good light, keep still for ~20–25 seconds
-                </p>
-                <p className="text-xs text-slate-500">
-                  Camera reads subtle skin-color pulse changes only (POS algorithm)
-                </p>
+                {isLoadingModel ? (
+                  <>
+                    <Loader2 className="h-8 w-8 text-cyan-400 animate-spin" />
+                    <p className="text-sm text-cyan-200 font-medium">
+                      Loading 478-point Face Landmarker model…
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <ScanFace className="h-9 w-9 text-cyan-400" />
+                    <p className="text-sm text-slate-200 font-medium">
+                      Tracks your exact forehead polygon only
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Automatically rejects blankets, walls, hands, ears, nose & lips
+                    </p>
+                  </>
+                )}
               </div>
             )}
             <canvas ref={sampleCanvasRef} width={160} height={120} className="hidden" />
@@ -328,9 +456,11 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
 
           {/* Scan Progress + Status */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-300">{isScanning ? hintText : 'Ready to scan'}</span>
-              <span className="font-mono text-cyan-300">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className={faceLocked || !isScanning ? 'text-slate-300' : 'text-rose-300 font-medium'}>
+                {isScanning ? hintText : 'Ready to scan'}
+              </span>
+              <span className="font-mono text-cyan-300 shrink-0">
                 {Math.min(SCAN_TARGET_SEC, Math.round(estimate.elapsedSec))}s / {SCAN_TARGET_SEC}s
                 {isScanning && estimate.fps > 0 ? ` · ${estimate.fps} FPS` : ''}
               </span>
@@ -378,7 +508,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
                   className={`text-3xl font-bold tabular-nums ${
                     estimate.signalQualityPct >= 50
                       ? 'text-emerald-400'
-                      : estimate.signalQualityPct >= 22
+                      : estimate.signalQualityPct >= 35
                       ? 'text-amber-300'
                       : 'text-slate-400'
                   }`}
@@ -393,7 +523,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
           {/* Waveforms */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <p className="text-[11px] text-slate-400 mb-1">Blood Volume Pulse Wave (rPPG)</p>
+              <p className="text-[11px] text-slate-400 mb-1">Forehead Blood Volume Pulse (POS rPPG)</p>
               <canvas
                 ref={pulseCanvasRef}
                 width={360}
@@ -416,14 +546,25 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               onClick={() => (isScanning ? stopScan() : void startScan())}
-              className={`inline-flex items-center gap-2 px-5 py-3 rounded-xl font-semibold text-sm transition cursor-pointer shadow-lg ${
+              disabled={isLoadingModel}
+              className={`inline-flex items-center gap-2 px-5 py-3 rounded-xl font-semibold text-sm transition cursor-pointer shadow-lg disabled:opacity-60 ${
                 isScanning
                   ? 'bg-rose-500 hover:bg-rose-600 text-white shadow-rose-500/25'
                   : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:brightness-110 text-white shadow-cyan-500/25'
               }`}
             >
-              {isScanning ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
-              {isScanning ? 'Stop Camera' : 'Start Vitals Scan'}
+              {isLoadingModel ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : isScanning ? (
+                <CameraOff className="h-4 w-4" />
+              ) : (
+                <Camera className="h-4 w-4" />
+              )}
+              {isLoadingModel
+                ? 'Loading Face AI…'
+                : isScanning
+                ? 'Stop Camera'
+                : 'Start Vitals Scan'}
             </button>
 
             <button
@@ -482,7 +623,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
           <h3 className="text-sm font-semibold text-white">Saved Vitals History</h3>
           {sortedHistory.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center leading-relaxed">
-              No camera scans saved yet. Run a 20-second scan to log your real resting Heart Rate and Breathing Rate.
+              No camera scans saved yet. Look straight at the camera until the green forehead polygon locks on, stay still for ~15–25s, and save.
             </p>
           ) : (
             sortedHistory.slice(0, 8).map((v) => (
@@ -525,7 +666,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       </div>
 
       <p className="text-[11px] text-slate-500 leading-relaxed">
-        *Prototype note:* Inspired by open rPPG research (Plane-Orthogonal-to-Skin algorithm, Wang et al. 2017; <code>ubicomplab/rPPG-Toolbox</code>). Estimates depend on lighting and stillness and are for educational/hackathon wellness tracking only — not a medical device.
+        *Privacy & prototype note:* Uses Google’s <strong>MediaPipe Face Landmarker</strong> (478 points) in WebAssembly strictly on-device to isolate the forehead polygon, plus <strong>POS rPPG</strong> (Wang et al. 2017). Zero video bytes leave your device. Not a certified medical device.
       </p>
     </div>
   );

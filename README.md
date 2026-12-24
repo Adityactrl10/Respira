@@ -15,8 +15,9 @@ Built as a cross-platform web app so patients and judges can run it directly in 
   - Configurable **confidence threshold** and **debounce cooldown** (prevents overlapping-window double counting).
   - **Cough bout clustering** (groups coughs within 8 seconds into clinical bouts).
   - **Real-only local readings** — zero fake or pre-seeded cough events; includes an automatic offline spectral fallback if the ML CDN is unreachable.
-- **Contactless Vitals Scan (On-Device POS rPPG):**
-  - Uses the **Plane-Orthogonal-to-Skin (POS)** remote photoplethysmography algorithm (Wang et al., *IEEE TBME 2017*) directly on forehead RGB averages from your webcam/front camera — **zero API key and zero video leaves your device**.
+- **Contactless Vitals Scan (MediaPipe Face Landmarker + POS rPPG):**
+  - Uses Google’s **478-point Face Landmarker** locally in WebAssembly to lock strictly onto the anatomical **forehead polygon** (rejects blankets, walls, hands, ears, nose, lips, and side profiles).
+  - Applies the **Plane-Orthogonal-to-Skin (POS)** remote photoplethysmography algorithm (Wang et al., *IEEE TBME 2017*) — **zero API key and zero video leaves your device**.
   - Estimates resting **Heart Rate (BPM)**, **Breathing Rate (RPM)**, and **Signal Quality Index (SQI)**, feeding directly into the **Flare-Up Risk Score**, red-flag alerts, and **Doctor Brief**.
 - **Weekly Burden Check-In:** Structured quality-of-life survey (bout frequency, sleep disruption, daily task interference, energy, suspected triggers, medication adherence, and doctor notes).
 - **Trends & Environmental Correlation:**
