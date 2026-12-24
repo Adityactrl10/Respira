@@ -214,10 +214,12 @@ export function SummaryView({
             </div>
           </div>
           <button
-            onClick={() => onNavigate('trends')}
+            onClick={() => {
+              document.getElementById('trends-section')?.scrollIntoView({ behavior: 'smooth' });
+            }}
             className="shrink-0 inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-700 text-slate-100 hover:bg-slate-800 cursor-pointer"
           >
-            Forecast
+            Trends
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -445,10 +447,12 @@ export function SummaryView({
           <div className="flex items-center justify-between">
             <h3 className="text-base font-semibold text-white">Recent Cough Bouts</h3>
             <button
-              onClick={() => onNavigate('trends')}
+              onClick={() => {
+                document.getElementById('trends-section')?.scrollIntoView({ behavior: 'smooth' });
+              }}
               className="text-xs text-cyan-400 hover:text-cyan-300 cursor-pointer"
             >
-              View trends →
+              View trends ↓
             </button>
           </div>
           <div className="mt-4 space-y-2.5 flex-1">

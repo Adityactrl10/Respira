@@ -31,6 +31,7 @@ import type {
 export default function App() {
   const [state, setState] = useState<RespiraState>(() => loadState());
   const [activeTab, setActiveTab] = useState<NavTab>('summary');
+  const [careSubTab, setCareSubTab] = useState<'inhaler' | 'checkin'>('inhaler');
   const [isFetchingAqi, setIsFetchingAqi] = useState(false);
   const [aqiError, setAqiError] = useState<string | null>(null);
   const [forecast, setForecast] = useState<AirQualityForecast | null>(null);
@@ -217,22 +218,37 @@ export default function App() {
       <main className="lg:pl-64 pb-24 lg:pb-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
           {activeTab === 'summary' && (
-            <SummaryView
-              events={state.events}
-              checkIns={state.checkIns}
-              airQuality={state.airQuality}
-              vitals={state.vitals}
-              profile={state.profile}
-              inhalerLogs={state.inhalerLogs}
-              peakFlows={state.peakFlows}
-              forecast={forecast}
-              isFetchingAqi={isFetchingAqi}
-              aqiError={aqiError}
-              onRefreshAqi={handleRefreshAqi}
-              onUseLiveLocation={handleUseLiveLocation}
-              onNavigate={setActiveTab}
-              onClearData={handleClearData}
-            />
+            <div className="space-y-8">
+              <SummaryView
+                events={state.events}
+                checkIns={state.checkIns}
+                airQuality={state.airQuality}
+                vitals={state.vitals}
+                profile={state.profile}
+                inhalerLogs={state.inhalerLogs}
+                peakFlows={state.peakFlows}
+                forecast={forecast}
+                isFetchingAqi={isFetchingAqi}
+                aqiError={aqiError}
+                onRefreshAqi={handleRefreshAqi}
+                onUseLiveLocation={handleUseLiveLocation}
+                onNavigate={setActiveTab}
+                onClearData={handleClearData}
+              />
+              <div id="trends-section" className="pt-4 border-t border-slate-800/80">
+                <TrendsView
+                  events={state.events}
+                  airQuality={state.airQuality}
+                  forecast={forecast}
+                  profile={state.profile}
+                  isFetchingAqi={isFetchingAqi}
+                  aqiError={aqiError}
+                  onRefreshAqi={handleRefreshAqi}
+                  onUseLiveLocation={handleUseLiveLocation}
+                  onCityChange={handleCityChange}
+                />
+              </div>
+            </div>
           )}
 
           {activeTab === 'tracker' && (
@@ -250,37 +266,49 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'checkin' && (
-            <CheckInView
-              checkIns={state.checkIns}
-              onAddCheckIn={handleAddCheckIn}
-            />
-          )}
-
           {activeTab === 'inhaler' && (
-            <InhalerLogView
-              inhalerLogs={state.inhalerLogs}
-              peakFlows={state.peakFlows}
-              personalBestPefLpm={state.profile.personalBestPefLpm ?? 450}
-              onAddLog={handleAddInhalerLog}
-              onRemoveLog={handleRemoveInhalerLog}
-              onAddPeakFlow={handleAddPeakFlow}
-              onRemovePeakFlow={handleRemovePeakFlow}
-            />
-          )}
-
-          {activeTab === 'trends' && (
-            <TrendsView
-              events={state.events}
-              airQuality={state.airQuality}
-              forecast={forecast}
-              profile={state.profile}
-              isFetchingAqi={isFetchingAqi}
-              aqiError={aqiError}
-              onRefreshAqi={handleRefreshAqi}
-              onUseLiveLocation={handleUseLiveLocation}
-              onCityChange={handleCityChange}
-            />
+            <div className="space-y-6">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setCareSubTab('inhaler')}
+                  className={`px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    careSubTab === 'inhaler'
+                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/30'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  Inhaler &amp; Peak Flow
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCareSubTab('checkin')}
+                  className={`px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    careSubTab === 'checkin'
+                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/30'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  Weekly Check-In (ACT)
+                </button>
+              </div>
+              {careSubTab === 'inhaler' ? (
+                <InhalerLogView
+                  inhalerLogs={state.inhalerLogs}
+                  peakFlows={state.peakFlows}
+                  personalBestPefLpm={state.profile.personalBestPefLpm ?? 450}
+                  onAddLog={handleAddInhalerLog}
+                  onRemoveLog={handleRemoveInhalerLog}
+                  onAddPeakFlow={handleAddPeakFlow}
+                  onRemovePeakFlow={handleRemovePeakFlow}
+                />
+              ) : (
+                <CheckInView
+                  checkIns={state.checkIns}
+                  onAddCheckIn={handleAddCheckIn}
+                />
+              )}
+            </div>
           )}
 
           {activeTab === 'report' && (

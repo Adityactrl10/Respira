@@ -203,8 +203,6 @@ export type NavTab =
   | 'summary'
   | 'tracker'
   | 'vitals'
-  | 'checkin'
   | 'inhaler'
-  | 'trends'
   | 'report'
   | 'settings';
