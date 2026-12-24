@@ -1,0 +1,274 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CheckInView } from './components/CheckInView';
+import { InhalerLogView } from './components/InhalerLogView';
+import { LiveTrackerView } from './components/LiveTrackerView';
+import { ProfileSettingsView } from './components/ProfileSettingsView';
+import { ReportView } from './components/ReportView';
+import { Sidebar } from './components/Sidebar';
+import { SummaryView } from './components/SummaryView';
+import { TrendsView } from './components/TrendsView';
+import { ScgScanView } from './components/ScgScanView';
+import { detectRedFlags } from './lib/analytics';
+import {
+  fetchHistoricalAirQuality,
+  fetchLiveAirQuality,
+  fetchLiveAirQualityByCoords,
+  getCurrentCoordinates,
+} from './lib/aqi';
+import { clearAllLocalData, loadState, saveState, type RespiraState } from './lib/storage';
+import type { CheckInEntry, CoughEvent, InhalerLog, NavTab, PatientProfile, VitalsReading } from './types';
+
+export default function App() {
+  const [state, setState] = useState<RespiraState>(() => loadState());
+  const [activeTab, setActiveTab] = useState<NavTab>('summary');
+  const [isFetchingAqi, setIsFetchingAqi] = useState(false);
+  const [aqiError, setAqiError] = useState<string | null>(null);
+  const [isTrackingLive, setIsTrackingLive] = useState(false);
+
+  useEffect(() => {
+    saveState(state);
+  }, [state]);
+
+  const alerts = useMemo(
+    () =>
+      detectRedFlags(
+        state.events,
+        state.airQuality,
+        state.checkIns,
+        state.profile,
+        new Date(),
+        state.vitals,
+        state.inhalerLogs
+      ),
+    [state.events, state.airQuality, state.checkIns, state.profile, state.vitals, state.inhalerLogs]
+  );
+
+  const handleSaveVitals = useCallback((reading: VitalsReading) => {
+    setState((prev) => ({ ...prev, vitals: [...prev.vitals, reading] }));
+  }, []);
+
+  const handleRecordEvent = useCallback((event: CoughEvent) => {
+    setState((prev) => ({ ...prev, events: [...prev.events, event] }));
+  }, []);
+
+  const handleUpdateEvent = useCallback((id: string, patch: Partial<CoughEvent>) => {
+    setState((prev) => ({
+      ...prev,
+      events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+    }));
+  }, []);
+
+  const handleAddCheckIn = useCallback((entry: CheckInEntry) => {
+    setState((prev) => ({ ...prev, checkIns: [...prev.checkIns, entry] }));
+  }, []);
+
+  const handleAddInhalerLog = useCallback((log: InhalerLog) => {
+    setState((prev) => ({ ...prev, inhalerLogs: [...prev.inhalerLogs, log] }));
+  }, []);
+
+  const handleRemoveInhalerLog = useCallback((id: string) => {
+    setState((prev) => ({ ...prev, inhalerLogs: prev.inhalerLogs.filter((l) => l.id !== id) }));
+  }, []);
+
+  const handleSaveProfile = useCallback((profile: PatientProfile) => {
+    setState((prev) => ({ ...prev, profile }));
+  }, []);
+
+  const handleCityChange = useCallback((city: string) => {
+    setState((prev) => ({ ...prev, profile: { ...prev.profile, city } }));
+  }, []);
+
+  const upsertAqi = useCallback((live: NonNullable<Awaited<ReturnType<typeof fetchLiveAirQuality>>>) => {
+    setState((prev) => {
+      const existsIdx = prev.airQuality.findIndex((a) => a.dateKey === live.dateKey);
+      const updated =
+        existsIdx >= 0
+          ? prev.airQuality.map((a, idx) => (idx === existsIdx ? live : a))
+          : [...prev.airQuality, live];
+      return {
+        ...prev,
+        profile: { ...prev.profile, city: live.cityLabel },
+        airQuality: updated,
+      };
+    });
+  }, []);
+
+  const upsertAqiMany = useCallback(
+    (entries: NonNullable<Awaited<ReturnType<typeof fetchHistoricalAirQuality>>>) => {
+      if (entries.length === 0) return;
+      setState((prev) => {
+        const map = new Map(prev.airQuality.map((a) => [a.dateKey, a]));
+        for (const entry of entries) {
+          // Only backfill — don't overwrite a live reading with a historical one for today
+          if (!map.has(entry.dateKey)) {
+            map.set(entry.dateKey, entry);
+          }
+        }
+        return { ...prev, airQuality: [...map.values()].sort((a, b) => a.dateKey.localeCompare(b.dateKey)) };
+      });
+    },
+    []
+  );
+
+  const handleRefreshAqi = useCallback(
+    async (city: string) => {
+      if (!city.trim()) {
+        setAqiError('Allow location access or enter a city name in Trends & AQI.');
+        return;
+      }
+      setAqiError(null);
+      setIsFetchingAqi(true);
+      const live = await fetchLiveAirQuality(city);
+      setIsFetchingAqi(false);
+      if (!live) {
+        setAqiError(`Could not find live air quality for "${city}".`);
+        return;
+      }
+      upsertAqi(live);
+    },
+    [upsertAqi]
+  );
+
+  const handleUseLiveLocation = useCallback(async () => {
+    setAqiError(null);
+    setIsFetchingAqi(true);
+    try {
+      const coords = await getCurrentCoordinates();
+      const live = await fetchLiveAirQualityByCoords(coords.lat, coords.lon);
+      if (!live) {
+        setAqiError('Location found, but could not fetch live air quality right now.');
+      } else {
+        upsertAqi(live);
+      }
+    } catch {
+      setAqiError('Location permission denied. Allow GPS in your browser or enter your city in Trends & AQI.');
+    } finally {
+      setIsFetchingAqi(false);
+    }
+  }, [upsertAqi]);
+
+  const handleClearData = useCallback(() => {
+    setState((prev) => clearAllLocalData(prev.profile));
+  }, []);
+
+  // On startup: get GPS location, fetch live AQI, and backfill 30 days of historical AQI
+  useEffect(() => {
+    void (async () => {
+      try {
+        setIsFetchingAqi(true);
+        const coords = await getCurrentCoordinates();
+        const [live, history] = await Promise.all([
+          fetchLiveAirQualityByCoords(coords.lat, coords.lon),
+          fetchHistoricalAirQuality(coords.lat, coords.lon, 30, ''),
+        ]);
+        if (live) {
+          upsertAqi(live);
+          // Tag historical entries with the resolved city label
+          upsertAqiMany(history.map((h) => ({ ...h, cityLabel: live.cityLabel })));
+        }
+      } catch {
+        setAqiError('Allow browser Location access or type your city (e.g., Sehore or Bhopal) in Trends & AQI.');
+        if (state.profile.city.trim()) {
+          const fallback = await fetchLiveAirQuality(state.profile.city);
+          if (fallback) upsertAqi(fallback);
+        }
+      } finally {
+        setIsFetchingAqi(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <Sidebar
+        activeTab={activeTab}
+        onSelect={setActiveTab}
+        alertCount={alerts.length}
+        isTrackingLive={isTrackingLive}
+      />
+
+      <main className="lg:pl-64 pb-24 lg:pb-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+          {activeTab === 'summary' && (
+            <SummaryView
+              events={state.events}
+              checkIns={state.checkIns}
+              airQuality={state.airQuality}
+              vitals={state.vitals}
+              profile={state.profile}
+              inhalerLogs={state.inhalerLogs}
+              isFetchingAqi={isFetchingAqi}
+              aqiError={aqiError}
+              onRefreshAqi={handleRefreshAqi}
+              onUseLiveLocation={handleUseLiveLocation}
+              onNavigate={setActiveTab}
+              onClearData={handleClearData}
+            />
+          )}
+
+          {activeTab === 'tracker' && (
+            <LiveTrackerView
+              onRecordEvent={handleRecordEvent}
+              onUpdateEvent={handleUpdateEvent}
+              onListeningChange={setIsTrackingLive}
+            />
+          )}
+
+          {activeTab === 'vitals' && (
+            <ScgScanView
+              vitals={state.vitals}
+              onSaveReading={handleSaveVitals}
+            />
+          )}
+
+          {activeTab === 'checkin' && (
+            <CheckInView
+              checkIns={state.checkIns}
+              onAddCheckIn={handleAddCheckIn}
+            />
+          )}
+
+          {activeTab === 'inhaler' && (
+            <InhalerLogView
+              inhalerLogs={state.inhalerLogs}
+              onAddLog={handleAddInhalerLog}
+              onRemoveLog={handleRemoveInhalerLog}
+            />
+          )}
+
+          {activeTab === 'trends' && (
+            <TrendsView
+              events={state.events}
+              airQuality={state.airQuality}
+              profile={state.profile}
+              isFetchingAqi={isFetchingAqi}
+              aqiError={aqiError}
+              onRefreshAqi={handleRefreshAqi}
+              onUseLiveLocation={handleUseLiveLocation}
+              onCityChange={handleCityChange}
+            />
+          )}
+
+          {activeTab === 'report' && (
+            <ReportView
+              events={state.events}
+              checkIns={state.checkIns}
+              airQuality={state.airQuality}
+              vitals={state.vitals}
+              profile={state.profile}
+              inhalerLogs={state.inhalerLogs}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <ProfileSettingsView
+              profile={state.profile}
+              onSave={handleSaveProfile}
+            />
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

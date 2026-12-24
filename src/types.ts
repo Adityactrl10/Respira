@@ -1,0 +1,168 @@
+export type SoundLabel =
+  | 'cough'
+  | 'throat_clear'
+  | 'sneeze'
+  | 'wheeze'
+  | 'speech'
+  | 'silence';
+
+export type AudioEngineStatus = 'idle' | 'loading' | 'yamnet' | 'heuristic';
+
+export interface CoughEvent {
+  id: string;
+  /** Epoch milliseconds */
+  timestamp: number;
+  /** Classifier confidence in [0, 1] */
+  confidence: number;
+  /** Source of the event */
+  source: 'live';
+  /** Acoustic label */
+  label: 'cough' | 'throat_clear';
+  /** User correction: true = confirmed real cough, false = marked false positive, undefined = unreviewed */
+  isConfirmed?: boolean;
+}
+
+export interface CoughBout {
+  id: string;
+  startTime: number;
+  endTime: number;
+  eventCount: number;
+  peakConfidence: number;
+  isNighttime: boolean;
+}
+
+export type TriggerTag =
+  | 'Air pollution'
+  | 'Cold weather'
+  | 'Dust or allergens'
+  | 'Exercise'
+  | 'Pollen'
+  | 'Smoke';
+
+export interface CheckInEntry {
+  id: string;
+  timestamp: number;
+  /** 1 = all of the time (worst), 5 = none (best) */
+  frequencyScore: number;
+  /** 1 = all of the time (worst), 5 = none (best) */
+  sleepDisruptionScore: number;
+  /** 1 = all of the time (worst), 5 = none (best) */
+  dailyTaskImpactScore: number;
+  /** 1 = none of the time (worst), 5 = all of the time (best) */
+  energyScore: number;
+  triggers: TriggerTag[];
+  tookMedication: boolean;
+  notes: string;
+}
+
+export interface DailyAirQuality {
+  /** Local YYYY-MM-DD key */
+  dateKey: string;
+  pm25: number;
+  pm10: number;
+  humidity: number;
+  temperatureC: number;
+  usAqi: number;
+  source: 'live' | 'fallback';
+  cityLabel: string;
+}
+
+export interface RawAudioPrediction {
+  categoryName: string;
+  score: number;
+}
+
+export interface LiveClassification {
+  label: SoundLabel;
+  confidence: number;
+  probabilities: Record<SoundLabel, number>;
+  rmsEnergy: number;
+  /** Normalized mic volume meter in [0, 1] */
+  inputLevel: number;
+  /** Ratio of current RMS vs ambient noise floor */
+  snr: number;
+  centroidHz: number;
+  engineMode: 'yamnet' | 'heuristic';
+  /** True when short cough impulse + YAMNet probability combined to confirm detection */
+  burstConfirmed: boolean;
+  topRawClasses: RawAudioPrediction[];
+  timestamp: number;
+}
+
+export interface PatientProfile {
+  name: string;
+  age: number;
+  condition: string;
+  sleepStartHour: number;
+  sleepEndHour: number;
+  city: string;
+}
+
+export interface RedFlagAlert {
+  id: string;
+  severity: 'warning' | 'critical';
+  title: string;
+  detail: string;
+  recommendation: string;
+}
+
+export interface FlareRiskSummary {
+  score: number; // 0-100
+  level: 'Low' | 'Moderate' | 'Elevated' | 'High';
+  reasons: string[];
+}
+
+export interface PeriodReport {
+  title: string;
+  currentCount: number;
+  previousCount: number;
+  currentBouts: number;
+  percentageChange: number;
+  peakWindow: string;
+  nighttimeSharePct: number;
+}
+
+export interface VitalsReading {
+  id: string;
+  timestamp: number;
+  /** Resting heart rate in beats per minute */
+  heartRateBpm: number;
+  /** Breathing / respiratory rate in breaths per minute */
+  breathingRateRpm: number;
+  /** Heart rate variability (RMSSD in milliseconds, 0 if unavailable) */
+  hrvRmssdMs?: number;
+  /** Standard deviation of NN intervals (SDNN in ms) */
+  sdnnMs?: number;
+  /** Average cardiac cycle length (IBI in ms) */
+  avgIbiMs?: number;
+  /** Total detected beats in the scan */
+  beatCount?: number;
+  /** Signal Quality Index in [0, 100] */
+  signalQualityPct: number;
+  /** Scan duration in seconds */
+  durationSec: number;
+  /** Actual measured accelerometer sampling rate (Hz) */
+  sampleRateHz?: number;
+  /** True when gyroscope (GCG) fused with accelerometer (SCG) */
+  usedGyroscope?: boolean;
+  /** Method identifier */
+  method: 'scg' | 'scg-gcg';
+}
+
+export type MedicationDoseType = 'rescue' | 'controller';
+
+export interface InhalerLog {
+  id: string;
+  timestamp: number;
+  doseType: MedicationDoseType;
+  puffs: number;
+  notes: string;
+}
+
+export interface CoughFreeGap {
+  startTime: number;
+  endTime: number;
+  durationMs: number;
+}
+
+export type NavTab = 'summary' | 'tracker' | 'vitals' | 'checkin' | 'inhaler' | 'trends' | 'report' | 'settings';
