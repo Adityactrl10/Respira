@@ -180,7 +180,7 @@ export interface VitalsReading {
   /** True when gyroscope (GCG) fused with accelerometer (SCG) */
   usedGyroscope?: boolean;
   /** Method identifier */
-  method: 'scg' | 'scg-gcg';
+  method: 'scg' | 'scg-gcg' | 'finger-ppg';
 }
 
 export type MedicationDoseType = 'rescue' | 'controller';

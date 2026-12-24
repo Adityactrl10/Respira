@@ -73,6 +73,12 @@ export interface UiStrings {
     voiceComplete: string;
     voiceOn: string;
     voiceOff: string;
+    modeScg: string;
+    modeFinger: string;
+    fingerSubtitle: string;
+    fingerPlace: string;
+    fingerVoiceStart: string;
+    fingerVoiceComplete: string;
   };
 }
 
@@ -189,6 +195,12 @@ export const STRINGS: Record<Lang, UiStrings> = {
       voiceComplete: 'Scan complete. You can pick up your phone and review your results.',
       voiceOn: 'Voice On',
       voiceOff: 'Voice Off',
+      modeScg: 'Chest SCG',
+      modeFinger: 'Finger Pulse (Flash)',
+      fingerSubtitle: 'Press your fingertip gently over the rear camera & flash for a quick sitting pulse + HRV reading',
+      fingerPlace: 'Gently cover the rear camera and flashlight with your fingertip. Keep still.',
+      fingerVoiceStart: 'Gently cover the rear camera and flashlight with your fingertip and stay still.',
+      fingerVoiceComplete: 'Finger pulse scan complete. You can remove your finger and review your results.',
     },
   },
   hi: {
@@ -303,6 +315,12 @@ export const STRINGS: Record<Lang, UiStrings> = {
       voiceComplete: 'स्कैन पूरा हो गया है। अब आप फ़ोन उठाकर रिपोर्ट देख सकते हैं।',
       voiceOn: 'आवाज़ चालू',
       voiceOff: 'आवाज़ बंद',
+      modeScg: 'चेस्ट SCG',
+      modeFinger: 'फ़िंगर पल्स (फ़्लैश)',
+      fingerSubtitle: 'बैठे-बैठे तेज़ नब्ज़ (BPM) और HRV के लिए उंगली को पीछे के कैमरे और फ़्लैशलाइट पर हल्के से रखें',
+      fingerPlace: 'अपनी उंगली को पीछे के कैमरे और फ़्लैशलाइट पर हल्के से रखें और स्थिर रहें।',
+      fingerVoiceStart: 'अपनी उंगली को पीछे के कैमरे और फ़्लैशलाइट पर हल्के से रखें और स्थिर रहें।',
+      fingerVoiceComplete: 'फ़िंगर पल्स स्कैन पूरा हुआ। अब आप उंगली हटाकर परिणाम देख सकते हैं।',
     },
   },
 };

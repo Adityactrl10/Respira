@@ -20,6 +20,7 @@ Built as a cross-platform web app so patients and judges can run it directly in 
   - Extracts **AO (Aortic Valve Opening)** cardiac vibrations + rotational recoil with **zero-phase Butterworth bandpass filtering**, dual **DFT + Autocorrelation** HR consensus, **Systole → Diastole ensemble beat template**, **beat-to-beat IBI distribution**, **HRV (`RMSSD` & `SDNN`)**, and **chest-wall tilt breathing rate (RPM)**.
   - Includes **30s / 60s scan modes**, **Screen Wake Lock**, iOS Safari permission handling, 3-second audio/vibration countdown, flatness & motion-artifact gates, and **CSV export**.
   - Feeds resting **Heart Rate (BPM)**, **Breathing Rate (RPM)**, **HRV (ms)**, and **SQI** directly into the **Flare-Up Risk Score**, red-flag alerts, and **Doctor Brief**.
+- **Quick Finger Pulse (Contact Fingertip PPG):** Optional sitting mode inside the `SCG Scan` tab that uses the rear camera + flashlight (`torch`) for a fast 15s/30s BPM + HRV reading, with strict finger-contact and FFT/ACF consensus gates so tables or blankets never trigger false readings (honestly notifies if a browser such as iPhone Safari blocks torch control).
 - **Weekly Burden Check-In:** Structured quality-of-life survey (bout frequency, sleep disruption, daily task interference, energy, suspected triggers, medication adherence, and doctor notes).
 - **Trends & Environmental Correlation:**
   - Exact hour-aligned daily chart, 7-day daytime vs. nighttime split, and 30-day **Cough Bouts vs. PM2.5** overlay.

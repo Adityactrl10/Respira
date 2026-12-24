@@ -4,6 +4,7 @@ import {
   AudioLines,
   CheckCircle2,
   Download,
+  Fingerprint,
   HeartPulse,
   Play,
   ShieldCheck,
@@ -13,6 +14,7 @@ import {
   VolumeX,
   Wind,
 } from 'lucide-react';
+import { FingerPulsePanel } from './FingerPulsePanel';
 import { STRINGS, type Lang } from '../lib/i18n';
 import { RespiraScgEngine, type ScgEstimate } from '../lib/scgEngine';
 import { speakInstruction, stopSpeaking } from '../lib/voice';
@@ -81,13 +83,14 @@ export function ScgScanView({
   const countdownTimerRef = useRef<number | null>(null);
   const listenerRef = useRef<((e: DeviceMotionEvent) => void) | null>(null);
 
+  const [scanMode, setScanMode] = useState<'scg' | 'finger'>('scg');
   const [targetSec, setTargetSec] = useState<30 | 60>(60);
   const [beatSoundOn, setBeatSoundOn] = useState(true);
   const [heartFlash, setHeartFlash] = useState(false);
   const [phase, setPhase] = useState<'idle' | 'countdown' | 'scanning' | 'complete'>('idle');
   const [countdown, setCountdown] = useState(3);
   const [error, setError] = useState<string | null>(null);
-  const [savedBanner, setSavedBanner] = useState(false);
+  const [savedBannerMsg, setSavedBannerMsg] = useState<string | null>(null);
   const [estimate, setEstimate] = useState<ScgEstimate>(() =>
     engineRef.current.emptyEstimate('calibrating')
   );
@@ -350,7 +353,7 @@ export function ScgScanView({
 
   const handleStart = async () => {
     setError(null);
-    setSavedBanner(false);
+    setSavedBannerMsg(null);
 
     if (typeof window === 'undefined' || !('DeviceMotionEvent' in window)) {
       setError(
@@ -398,6 +401,18 @@ export function ScgScanView({
     }, 1000);
   };
 
+  const showSavedBanner = (msg: string) => {
+    setSavedBannerMsg(msg);
+    window.setTimeout(() => setSavedBannerMsg(null), 3500);
+  };
+
+  const handleSwitchMode = (mode: 'scg' | 'finger') => {
+    if (mode === scanMode) return;
+    stopScan(false);
+    setError(null);
+    setScanMode(mode);
+  };
+
   const handleSave = () => {
     if (estimate.heartRateBpm === null) return;
     onSaveReading({
@@ -415,9 +430,8 @@ export function ScgScanView({
       usedGyroscope: estimate.usedGyroscope,
       method: estimate.usedGyroscope ? 'scg-gcg' : 'scg',
     });
-    setSavedBanner(true);
+    showSavedBanner('SCG + GCG reading saved — Flare Risk Score and Doctor Brief updated!');
     setPhase('idle');
-    window.setTimeout(() => setSavedBanner(false), 3500);
   };
 
   const exportCsv = () => {
@@ -475,7 +489,7 @@ export function ScgScanView({
             {t.title}
           </h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            {t.subtitle}
+            {scanMode === 'scg' ? t.subtitle : t.fingerSubtitle}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start">
@@ -503,7 +517,7 @@ export function ScgScanView({
             {beatSoundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
             {beatSoundOn ? 'Beat Beep On' : 'Beat Beep Off'}
           </button>
-          {estimate.usedGyroscope && (phase === 'scanning' || phase === 'complete') && (
+          {scanMode === 'scg' && estimate.usedGyroscope && (phase === 'scanning' || phase === 'complete') && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-xs font-semibold">
               SCG + GCG Fusion
             </span>
@@ -515,22 +529,65 @@ export function ScgScanView({
         </div>
       </div>
 
-      {savedBanner && (
+      {/* Mode Switcher: Chest SCG vs Quick Finger Pulse (Flash) */}
+      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
+        <button
+          type="button"
+          onClick={() => handleSwitchMode('scg')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            scanMode === 'scg'
+              ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/35'
+              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+          }`}
+        >
+          <Smartphone className="h-3.5 w-3.5" />
+          {t.modeScg}
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSwitchMode('finger')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            scanMode === 'finger'
+              ? 'bg-rose-500/20 text-rose-200 border border-rose-500/35'
+              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+          }`}
+        >
+          <Fingerprint className="h-3.5 w-3.5" />
+          {t.modeFinger}
+        </button>
+      </div>
+
+      {savedBannerMsg && (
         <div className="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-sm">
           <CheckCircle2 className="h-4 w-4" />
-          SCG + GCG reading saved — Flare Risk Score and Doctor Brief updated!
+          {savedBannerMsg}
         </div>
       )}
 
-      {error && (
+      {scanMode === 'scg' && error && (
         <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-sm">
           {error}
         </div>
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-        {/* Main SCG + GCG Panel */}
+        {/* Main Panel */}
         <div className="xl:col-span-2 p-6 rounded-2xl bg-slate-900/75 border border-slate-800 space-y-5">
+          {scanMode === 'finger' ? (
+            <FingerPulsePanel
+              lang={lang}
+              voiceEnabled={voiceEnabled}
+              beatSoundOn={beatSoundOn}
+              onUnlockAudio={() => {
+                ensureAudioContext();
+              }}
+              onPlayBeatBeep={playHeartbeatBeep}
+              onPlayCueBeep={playCueBeep}
+              onSaveReading={onSaveReading}
+              onSavedBanner={showSavedBanner}
+            />
+          ) : (
+            <>
           {/* Placement Guide + Duration Selector */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-slate-950/70 border border-slate-800">
             <div className="flex items-start gap-3">
@@ -818,12 +875,14 @@ export function ScgScanView({
               Save Reading
             </button>
           </div>
+          </>
+          )}
         </div>
 
-        {/* Saved SCG History + CSV Export */}
+        {/* Saved Vitals History + CSV Export */}
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 space-y-3 h-fit">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-white">Saved SCG History</h3>
+            <h3 className="text-sm font-semibold text-white">Saved Vitals History</h3>
             {vitals.length > 0 && (
               <button
                 onClick={exportCsv}
@@ -878,7 +937,12 @@ export function ScgScanView({
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-500 font-mono">
-                  {v.method === 'scg-gcg' ? 'SCG+GCG' : 'SCG'} · {v.durationSec}s
+                  {v.method === 'finger-ppg'
+                    ? 'Finger PPG'
+                    : v.method === 'scg-gcg'
+                    ? 'SCG+GCG'
+                    : 'SCG'}{' '}
+                  · {v.durationSec}s
                   {v.avgIbiMs ? ` · IBI ${v.avgIbiMs}ms` : ''}
                   {v.sdnnMs ? ` · SDNN ${v.sdnnMs}ms` : ''}
                 </p>
@@ -889,7 +953,7 @@ export function ScgScanView({
       </div>
 
       <p className="text-[11px] text-slate-500 leading-relaxed">
-        *Wellness disclaimer:* Seismocardiography (SCG) + Gyrocardiography (GCG) uses your phone’s built-in accelerometer and gyroscope strictly on-device (zero camera, zero cloud upload). Intended for general wellness journaling only — <strong>not a medical device</strong> and does not diagnose arrhythmias such as AFib.
+        *Wellness disclaimer:* Both Chest SCG + GCG (accelerometer + gyroscope) and Finger Pulse PPG (rear camera + flash) run 100% on-device with zero video or sensor upload. Intended for general wellness journaling only — <strong>not a medical device</strong> and does not diagnose arrhythmias such as AFib.
       </p>
     </div>
   );

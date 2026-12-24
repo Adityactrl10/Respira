@@ -256,7 +256,7 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
                 {corr !== null ? `r = ${corr}` : 'Insufficient paired data'}
               </p>
               <p>
-                <strong>Latest SCG Chest Vitals:</strong>{' '}
+                <strong>Latest Cardio Vitals:</strong>{' '}
                 {latestVitals
                   ? `${latestVitals.heartRateBpm} BPM · ${
                       latestVitals.breathingRateRpm > 0
@@ -266,8 +266,14 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
                       latestVitals.hrvRmssdMs && latestVitals.hrvRmssdMs > 0
                         ? ` · HRV ${latestVitals.hrvRmssdMs} ms`
                         : ''
-                    } (SQI ${latestVitals.signalQualityPct}%)`
-                  : 'No SCG scan recorded'}
+                    } (${
+                      latestVitals.method === 'finger-ppg'
+                        ? 'Finger PPG'
+                        : latestVitals.method === 'scg-gcg'
+                        ? 'SCG+GCG'
+                        : 'SCG'
+                    } · SQI ${latestVitals.signalQualityPct}%)`
+                  : 'No vitals scan recorded'}
               </p>
               <ul className="list-disc pl-4 space-y-0.5 pt-1 text-slate-600">
                 {flareRisk.reasons.map((reason, i) => (
