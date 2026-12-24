@@ -94,22 +94,36 @@ export function Sidebar({ activeTab, onSelect, alertCount, isTrackingLive }: Sid
           </div>
           <span className="font-bold text-white tracking-tight">Respira</span>
         </div>
-        <div className="flex items-center gap-1.5 text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-full px-2.5 py-1">
-          <ShieldCheck className="h-3.5 w-3.5" />
-          Local ML
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-full px-2.5 py-1">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Local ML
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelect('settings')}
+            aria-label="Profile settings"
+            className={`p-2 rounded-lg border transition cursor-pointer ${
+              activeTab === 'settings'
+                ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300'
+                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-white'
+            }`}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
         </div>
       </header>
 
-      {/* Mobile Bottom Nav — show first 6 items + overflow to settings */}
-      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-8 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 px-1 py-1.5">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+      {/* Mobile Bottom Nav — 7 primary tabs with comfortable tap targets & smooth scroll */}
+      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 flex items-center justify-between gap-0.5 overflow-x-auto bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 px-1.5 py-1.5">
+        {NAV_ITEMS.filter((item) => item.id !== 'settings').map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
           return (
             <button
               key={id}
               onClick={() => onSelect(id)}
-              className={`relative flex flex-col items-center justify-center gap-1 py-1.5 rounded-lg text-[9px] font-medium transition-colors cursor-pointer ${
-                active ? 'text-cyan-300' : 'text-slate-400'
+              className={`relative flex-1 min-w-[52px] flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+                active ? 'text-cyan-300 bg-cyan-500/10' : 'text-slate-400'
               }`}
             >
               <Icon className="h-4 w-4" />

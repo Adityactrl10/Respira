@@ -134,18 +134,22 @@ export default function App() {
     setIsFetchingAqi(true);
     try {
       const coords = await getCurrentCoordinates();
-      const live = await fetchLiveAirQualityByCoords(coords.lat, coords.lon);
+      const [live, history] = await Promise.all([
+        fetchLiveAirQualityByCoords(coords.lat, coords.lon),
+        fetchHistoricalAirQuality(coords.lat, coords.lon, 30, ''),
+      ]);
       if (!live) {
         setAqiError('Location found, but could not fetch live air quality right now.');
       } else {
         upsertAqi(live);
+        upsertAqiMany(history.map((h) => ({ ...h, cityLabel: live.cityLabel })));
       }
     } catch {
       setAqiError('Location permission denied. Allow GPS in your browser or enter your city in Trends & AQI.');
     } finally {
       setIsFetchingAqi(false);
     }
-  }, [upsertAqi]);
+  }, [upsertAqi, upsertAqiMany]);
 
   const handleClearData = useCallback(() => {
     setState((prev) => clearAllLocalData(prev.profile));
@@ -167,7 +171,7 @@ export default function App() {
           upsertAqiMany(history.map((h) => ({ ...h, cityLabel: live.cityLabel })));
         }
       } catch {
-        setAqiError('Allow browser Location access or type your city (e.g., Sehore or Bhopal) in Trends & AQI.');
+        setAqiError('Allow browser Location access or enter your city in Trends & AQI.');
         if (state.profile.city.trim()) {
           const fallback = await fetchLiveAirQuality(state.profile.city);
           if (fallback) upsertAqi(fallback);

@@ -272,10 +272,23 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
     }
   };
 
-  const handleConfirmEvent = (logId: string, eventId: string, confirmed: boolean) => {
-    if (eventId) onUpdateEvent(eventId, { isConfirmed: confirmed });
+  const handleConfirmEvent = (logId: string, eventId: string, nextValue: boolean | undefined) => {
+    const existing = liveLog.find((item) => item.id === logId);
+    const prevValue = existing?.confirmed;
+
+    if (eventId) {
+      onUpdateEvent(eventId, { isConfirmed: nextValue });
+    }
+
+    // Keep live session cough count accurate when toggling False Positive (FP) on/off
+    if (prevValue !== false && nextValue === false) {
+      setSessionCoughs((c) => Math.max(0, c - 1));
+    } else if (prevValue === false && nextValue !== false) {
+      setSessionCoughs((c) => c + 1);
+    }
+
     setLiveLog((prev) =>
-      prev.map((item) => (item.id === logId ? { ...item, confirmed } : item))
+      prev.map((item) => (item.id === logId ? { ...item, confirmed: nextValue } : item))
     );
   };
 
@@ -572,10 +585,24 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
                       </div>
                     )}
                     {item.confirmed === true && (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmEvent(item.id, item.eventId, undefined)}
+                        title="Confirmed cough — click to undo"
+                        className="cursor-pointer hover:opacity-75 transition"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                      </button>
                     )}
                     {item.confirmed === false && (
-                      <span className="text-[10px] text-rose-400 font-semibold">FP</span>
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmEvent(item.id, item.eventId, undefined)}
+                        title="Marked false positive — click to undo"
+                        className="text-[10px] text-rose-400 font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 cursor-pointer hover:bg-rose-500/25 transition"
+                      >
+                        FP ↺
+                      </button>
                     )}
                   </div>
                 </div>

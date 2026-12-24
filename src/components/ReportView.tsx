@@ -6,6 +6,7 @@ import {
   detectRedFlags,
   detectRescueOveruse,
   getDailySeries,
+  getWeeklyDoseCounts,
 } from '../lib/analytics';
 import type {
   CheckInEntry,
@@ -32,6 +33,7 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
   const latestCheckIn = [...checkIns].sort((a, b) => b.timestamp - a.timestamp)[0];
   const latestVitals = [...vitals].sort((a, b) => b.timestamp - a.timestamp)[0];
   const { overused, rescueCount } = detectRescueOveruse(inhalerLogs);
+  const { controllerCount } = getWeeklyDoseCounts(inhalerLogs);
 
   const aqiMap = new Map(airQuality.map((a) => [a.dateKey, a]));
   const monthly = getDailySeries(events, aqiMap, 30, profile);
@@ -276,11 +278,7 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
               </p>
               <p>
                 <strong>Controller (ICS/LABA) this week:</strong>{' '}
-                {inhalerLogs.filter((l) => {
-                  const weekStart = Date.now() - 7 * 86_400_000;
-                  return l.timestamp >= weekStart && l.doseType === 'controller';
-                }).length}{' '}
-                dose{inhalerLogs.filter((l) => l.timestamp >= Date.now() - 7 * 86_400_000 && l.doseType === 'controller').length !== 1 ? 's' : ''}
+                {controllerCount} dose{controllerCount !== 1 ? 's' : ''}
               </p>
             </div>
           )}

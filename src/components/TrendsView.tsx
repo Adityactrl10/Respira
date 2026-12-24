@@ -197,6 +197,7 @@ export function TrendsView({
               <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 11 }} interval={3} />
               <YAxis yAxisId="left" tick={{ fill: '#94a3b8', fontSize: 11 }} />
               <YAxis yAxisId="right" orientation="right" tick={{ fill: '#f59e0b', fontSize: 11 }} />
+              <YAxis yAxisId="humidity" orientation="right" domain={[0, 100]} hide />
               <Tooltip
                 contentStyle={{
                   backgroundColor: '#0f172a',
@@ -216,7 +217,7 @@ export function TrendsView({
                 dot={false}
               />
               <Line
-                yAxisId="right"
+                yAxisId="humidity"
                 type="monotone"
                 dataKey={(d: { dateKey: string }) => {
                   const aq = aqiMap.get(d.dateKey);

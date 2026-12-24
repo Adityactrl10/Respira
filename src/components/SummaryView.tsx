@@ -71,7 +71,12 @@ export function SummaryView({
     profile.sleepEndHour
   );
 
-  const { longestGapMin } = computeCoughFreeGaps(events, todayStart, todayStart + 86_400_000);
+  // Clamp window end to `now` so future hours of today aren't counted as a fake cough-free lull
+  const { longestGapMin } = computeCoughFreeGaps(
+    events,
+    todayStart,
+    Math.min(Date.now(), todayStart + 86_400_000)
+  );
 
   const latestAqi = airQuality[airQuality.length - 1];
   const aqiMeta = latestAqi ? describeAqi(latestAqi.usAqi) : null;

@@ -463,18 +463,36 @@ export function computeCoughFreeGaps(
 }
 
 /**
+ * Counts rescue and controller inhaler doses across the same 7-calendar-day window.
+ */
+export function getWeeklyDoseCounts(
+  inhalerLogs: InhalerLog[],
+  now = new Date()
+): { rescueCount: number; controllerCount: number; rescueDoses: InhalerLog[]; controllerDoses: InhalerLog[] } {
+  const weekStart = startOfLocalDay(now).getTime() - 6 * 86_400_000;
+  const weekLogs = inhalerLogs.filter((l) => l.timestamp >= weekStart);
+  const rescueDoses = weekLogs.filter((l) => l.doseType === 'rescue');
+  const controllerDoses = weekLogs.filter((l) => l.doseType === 'controller');
+  return {
+    rescueCount: rescueDoses.length,
+    controllerCount: controllerDoses.length,
+    rescueDoses,
+    controllerDoses,
+  };
+}
+
+/**
  * Checks if rescue inhaler use in the past 7 days exceeds the overuse threshold (>2 rescue doses/week).
  */
 export function detectRescueOveruse(
   inhalerLogs: InhalerLog[],
   now = new Date()
 ): { overused: boolean; rescueCount: number; weekDoses: InhalerLog[] } {
-  const weekStart = startOfLocalDay(now).getTime() - 6 * 86_400_000;
-  const weekDoses = inhalerLogs.filter((l) => l.timestamp >= weekStart && l.doseType === 'rescue');
+  const { rescueCount, rescueDoses } = getWeeklyDoseCounts(inhalerLogs, now);
   return {
-    overused: weekDoses.length > 2,
-    rescueCount: weekDoses.length,
-    weekDoses,
+    overused: rescueCount > 2,
+    rescueCount,
+    weekDoses: rescueDoses,
   };
 }
 
@@ -487,7 +505,12 @@ export function computeFlareRisk(
   vitals: VitalsReading[] = [],
   inhalerLogs: InhalerLog[] = []
 ): FlareRiskSummary {
-  if (onlyCoughs(events).length === 0 && checkIns.length === 0 && vitals.length === 0) {
+  if (
+    onlyCoughs(events).length === 0 &&
+    checkIns.length === 0 &&
+    vitals.length === 0 &&
+    inhalerLogs.length === 0
+  ) {
     return {
       score: 0,
       level: 'Low',

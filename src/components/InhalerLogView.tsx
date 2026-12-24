@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Pill, Trash2, Wind } from 'lucide-react';
-import { detectRescueOveruse } from '../lib/analytics';
+import { detectRescueOveruse, getWeeklyDoseCounts } from '../lib/analytics';
 import type { InhalerLog, MedicationDoseType } from '../types';
 
 interface InhalerLogViewProps {
@@ -29,6 +29,7 @@ export function InhalerLogView({ inhalerLogs, onAddLog, onRemoveLog }: InhalerLo
   const [saved, setSaved] = useState(false);
 
   const { overused, rescueCount } = detectRescueOveruse(inhalerLogs);
+  const { controllerCount } = getWeeklyDoseCounts(inhalerLogs);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -180,10 +181,7 @@ export function InhalerLogView({ inhalerLogs, onAddLog, onRemoveLog }: InhalerLo
               </div>
               <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-center">
                 <p className="text-2xl font-bold text-cyan-300 tabular-nums">
-                  {inhalerLogs.filter((l) => {
-                    const weekStart = Date.now() - 7 * 86_400_000;
-                    return l.timestamp >= weekStart && l.doseType === 'controller';
-                  }).length}
+                  {controllerCount}
                 </p>
                 <p className="text-[11px] text-slate-400 mt-0.5">controller doses</p>
               </div>
