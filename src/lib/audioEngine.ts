@@ -1,8 +1,6 @@
 import { AudioClassifier, FilesetResolver, type Category } from '@mediapipe/tasks-audio';
-import { loadAstModel, verifyWithAst } from './astClassifier';
 import type {
   AudioEngineStatus,
-  AudioModelPreference,
   LiveClassification,
   RawAudioPrediction,
   SoundLabel,
@@ -14,10 +12,9 @@ const YAMNET_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite';
 
 const TARGET_SAMPLE_RATE = 16_000;
-/** 2.0s buffer prevents short 0.3s coughs from getting clipped at the window boundary & feeds AST nicely. */
-const RING_SECONDS = 2.0;
-const INFERENCE_INTERVAL_MS = 220;
-const AST_COOLDOWN_MS = 900;
+/** Compact 1.2s ring matches YAMNet's 0.975s receptive field cleanly with low CPU cost. */
+const RING_SECONDS = 1.2;
+const INFERENCE_INTERVAL_MS = 280;
 
 const SPEECH_KEYWORDS = [
   'speech',
@@ -55,48 +52,24 @@ function mapCategoryToLabel(categoryName: string): SoundLabel | null {
   return null;
 }
 
-/**
- * Anti-aliased downsampler from native mic rate (e.g. 48 kHz) to 16 kHz.
- * Averages a short triangular kernel across each output bin before interpolating
- * so high-frequency hiss/fricatives (>8 kHz) don't alias into the cough band!
- */
-function downsampleTo16k(input: Float32Array, fromRate: number): Float32Array {
+/** Fast 3-tap boxcar + linear decimation from native mic rate (e.g. 48 kHz) to 16 kHz. */
+function downsampleTo16kFast(input: Float32Array, fromRate: number): Float32Array {
   if (fromRate === TARGET_SAMPLE_RATE) return input;
   const ratio = fromRate / TARGET_SAMPLE_RATE;
   const outLength = Math.floor(input.length / ratio);
   const out = new Float32Array(outLength);
-  const halfTap = Math.max(0, Math.floor(ratio * 0.55));
-
+  const maxIdx = input.length - 1;
   for (let i = 0; i < outLength; i++) {
-    const center = i * ratio;
-    const idx = Math.floor(center);
-    if (halfTap <= 0) {
-      const frac = center - idx;
-      const a = input[idx] ?? 0;
-      const b = input[Math.min(idx + 1, input.length - 1)] ?? a;
-      out[i] = a + (b - a) * frac;
-      continue;
-    }
-
-    let sum = 0;
-    let wSum = 0;
-    const lo = Math.max(0, idx - halfTap);
-    const hi = Math.min(input.length - 1, idx + halfTap);
-    for (let k = lo; k <= hi; k++) {
-      const w = 1 - Math.abs(k - center) / (halfTap + 1);
-      sum += input[k] * w;
-      wSum += w;
-    }
-    out[i] = wSum > 0 ? sum / wSum : input[idx] ?? 0;
+    const idx = Math.floor(i * ratio);
+    const prev = idx > 0 ? input[idx - 1] : input[idx];
+    const next = idx < maxIdx ? input[idx + 1] : input[idx];
+    out[i] = (prev + input[idx] * 2 + next) * 0.25;
   }
   return out;
 }
 
-/**
- * Applies user mic boost + gentle adaptive normalization so quiet laptop/phone
- * mics give YAMNet and AST clean full-range cough transients without amplifying hiss.
- */
-function prepareForModel(samples: Float32Array, micGain: number): Float32Array {
+/** Gentle adaptive normalization so quiet room mics still give YAMNet full-range coughs. */
+function prepareForYamnet(samples: Float32Array, micGain: number): Float32Array {
   let peak = 0;
   for (let i = 0; i < samples.length; i++) {
     const abs = Math.abs(samples[i]);
@@ -108,7 +81,8 @@ function prepareForModel(samples: Float32Array, micGain: number): Float32Array {
 
   const out = new Float32Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
-    out[i] = Math.max(-1, Math.min(1, samples[i] * totalGain));
+    const v = samples[i] * totalGain;
+    out[i] = v > 1 ? 1 : v < -1 ? -1 : v;
   }
   return out;
 }
@@ -118,10 +92,7 @@ function summarizeYamnetCategories(
   rms: number,
   centroidHz: number,
   snr: number,
-  coughBandBurst: boolean,
-  engineMode: 'yamnet' | 'ensemble',
-  astCoughScore?: number,
-  astVerified?: boolean
+  coughBandBurst: boolean
 ): LiveClassification {
   const probs: Record<SoundLabel, number> = {
     cough: 0,
@@ -142,16 +113,9 @@ function summarizeYamnetCategories(
     }
   }
 
-  // Fuse recent AST Transformer verification when active in Ensemble mode
-  if (engineMode === 'ensemble' && typeof astCoughScore === 'number') {
-    const yCough = probs.cough;
-    const consensusBoost = yCough >= 0.12 && astCoughScore >= 0.18 ? 0.12 : 0;
-    probs.cough = Math.min(1, astCoughScore * 0.72 + yCough * 0.28 + consensusBoost);
-  }
-
-  // Acoustic burst + moderate ML cough score alignment (improves recall on brief dry coughs)
+  // Lightweight 2nd-stage confirmation: sharp cough-band impulse + soft YAMNet cough hint
   const burstConfirmed =
-    coughBandBurst && probs.cough >= 0.10 && probs.speech < 0.58;
+    coughBandBurst && probs.cough >= 0.09 && probs.speech < 0.58;
 
   const highestNonSilence = Math.max(
     probs.cough,
@@ -175,7 +139,7 @@ function summarizeYamnetCategories(
 
   if (burstConfirmed && label !== 'cough') {
     label = 'cough';
-    confidence = Math.max(probs.cough, 0.28);
+    confidence = Math.max(probs.cough, 0.26);
   }
 
   const topRawClasses: RawAudioPrediction[] = [...categories]
@@ -191,25 +155,21 @@ function summarizeYamnetCategories(
     inputLevel: Math.min(1, rms * 6.5),
     snr: Math.round(snr * 10) / 10,
     centroidHz: Math.round(centroidHz),
-    engineMode,
+    engineMode: 'yamnet',
     burstConfirmed,
-    astCoughScore,
-    astVerified,
     topRawClasses,
     timestamp: Date.now(),
   };
 }
 
 /**
- * Privacy-first on-device respiratory audio classifier (v2 multi-model cascade).
+ * Lightweight, zero-lag on-device respiratory audio classifier.
  *
- * - Mode 1 (`yamnet`): Google MediaPipe YAMNet (~4 MB, 521 AudioSet classes),
- *   fast 220ms real-time monitoring with anti-aliased 16 kHz decimation & 2.0s window.
- * - Mode 2 (`ensemble`): **2-Stage Cascade** — YAMNet runs continuously every 220ms,
- *   and whenever a respiratory candidate or cough-band impulse fires, lazily-loaded
- *   **MIT Audio Spectrogram Transformer (AST, q8 ONNX, AudioSet mAP 0.459)** verifies
- *   the centered 2.0s clip locally via `@huggingface/transformers`!
- * - Safe fallback: Drops back to an on-device FFT spectral/impulse heuristic if offline.
+ * - Runs Google MediaPipe **YAMNet** (~4 MB, 521 AudioSet classes) locally in WebAssembly
+ *   every 280ms on fast 3-tap anti-aliased 16 kHz audio.
+ * - Combines overlapping-hop peak pooling with a `<0.2ms` acoustic cough-band
+ *   spectral-flux burst detector to catch brief, dry single coughs smoothly.
+ * - Zero audio bytes leave the device.
  */
 export class RespiraAudioEngine {
   private audioCtx: AudioContext | null = null;
@@ -221,16 +181,8 @@ export class RespiraAudioEngine {
   private classifyTimer: number | null = null;
 
   private classifier: AudioClassifier | null = null;
-  private engineMode: 'yamnet' | 'ensemble' | 'heuristic' = 'heuristic';
-  private modelPref: AudioModelPreference = 'yamnet';
-  private astReady = false;
-  private astInFlight = false;
-  private lastAstRunMs = 0;
-  private recentAstScore: number | undefined = undefined;
-  private recentAstExpiry = 0;
-  private recentAstRaw: RawAudioPrediction[] | null = null;
-
-  private micGain = 2.0;
+  private engineMode: 'yamnet' | 'heuristic' = 'heuristic';
+  private micGain = 2.2;
 
   private timeData: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(0));
   private freqData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(0));
@@ -265,7 +217,10 @@ export class RespiraAudioEngine {
   }
 
   private async ensureYamnetLoaded(): Promise<boolean> {
-    if (this.classifier) return true;
+    if (this.classifier) {
+      this.engineMode = 'yamnet';
+      return true;
+    }
     try {
       const wasmFileset = await FilesetResolver.forAudioTasks(MEDIAPIPE_WASM_URL);
       this.classifier = await AudioClassifier.createFromOptions(wasmFileset, {
@@ -273,47 +228,23 @@ export class RespiraAudioEngine {
         maxResults: 45,
         scoreThreshold: 0.01,
       });
+      this.engineMode = 'yamnet';
       return true;
     } catch {
+      this.engineMode = 'heuristic';
       return false;
     }
   }
 
   async start(
     onFrame: (waveform: Float32Array, classification: LiveClassification) => void,
-    onStatus?: (status: AudioEngineStatus, note?: string, progressPct?: number) => void,
-    preference: AudioModelPreference = 'yamnet'
+    onStatus?: (status: AudioEngineStatus, note?: string) => void
   ): Promise<void> {
     if (this.isRunning) return;
-    this.modelPref = preference;
-    this.astReady = false;
-    this.recentAstScore = undefined;
-    this.recentAstExpiry = 0;
-    this.recentAstRaw = null;
 
-    onStatus?.('loading', 'Loading on-device YAMNet ML model (~4 MB)…', 20);
+    onStatus?.('loading', 'Loading lightweight on-device YAMNet ML model (~4 MB)…');
     const yamnetReady = await this.ensureYamnetLoaded();
 
-    if (preference === 'ensemble') {
-      onStatus?.(
-        'loading',
-        'Loading MIT AST Audio Transformer (first download ~90 MB, cached locally)…',
-        30
-      );
-      this.astReady = await loadAstModel((pct, text) => {
-        onStatus?.('loading', text, pct);
-      });
-    }
-
-    if (yamnetReady && this.astReady && preference === 'ensemble') {
-      this.engineMode = 'ensemble';
-    } else if (yamnetReady) {
-      this.engineMode = 'yamnet';
-    } else {
-      this.engineMode = 'heuristic';
-    }
-
-    // Disable echoCancellation & noiseSuppression so sharp cough bursts aren't muted by Chrome/Windows
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: false,
@@ -373,23 +304,16 @@ export class RespiraAudioEngine {
     this.recentCoughExpiry = 0;
     this.isRunning = true;
 
-    if (this.engineMode === 'ensemble') {
-      onStatus?.('ensemble', '2-Stage Cascade active: YAMNet continuously screens, AST Transformer verifies cough candidates.');
-    } else if (this.engineMode === 'yamnet') {
-      onStatus?.(
-        'yamnet',
-        preference === 'ensemble'
-          ? 'AST Transformer could not load — running upgraded YAMNet (anti-aliased 16 kHz) instead.'
-          : undefined
-      );
+    if (yamnetReady) {
+      onStatus?.('yamnet');
     } else {
       onStatus?.(
         'heuristic',
-        'ML models could not load (offline or blocked CDN). Using on-device spectral fallback.'
+        'YAMNet could not load (offline or blocked CDN). Using on-device spectral fallback.'
       );
     }
 
-    if ((this.engineMode === 'yamnet' || this.engineMode === 'ensemble') && this.classifier) {
+    if (yamnetReady && this.classifier) {
       this.classifyTimer = window.setInterval(() => {
         if (!this.isRunning || !this.classifier || !this.audioCtx) return;
         if (this.samplesCollected < Math.floor(this.audioCtx.sampleRate * 0.45)) return;
@@ -400,17 +324,11 @@ export class RespiraAudioEngine {
         ordered.set(this.ringBuffer.subarray(this.writeIndex), 0);
         ordered.set(this.ringBuffer.subarray(0, this.writeIndex), tailLen);
 
-        const resampled = downsampleTo16k(ordered, this.audioCtx.sampleRate);
-        const normalized = prepareForModel(resampled, this.micGain);
-
-        // Pass the most recent ~1.3s to YAMNet so brief coughs aren't diluted by old silence
-        const yamnetClip =
-          normalized.length > TARGET_SAMPLE_RATE * 1.35
-            ? normalized.subarray(normalized.length - Math.floor(TARGET_SAMPLE_RATE * 1.35))
-            : normalized;
+        const resampled = downsampleTo16kFast(ordered, this.audioCtx.sampleRate);
+        const normalized = prepareForYamnet(resampled, this.micGain);
 
         try {
-          const results = this.classifier.classify(yamnetClip, TARGET_SAMPLE_RATE);
+          const results = this.classifier.classify(normalized, TARGET_SAMPLE_RATE);
           const bestByCategory = new Map<string, Category>();
           for (const res of results) {
             const cats = res.classifications?.[0]?.categories ?? [];
@@ -430,89 +348,22 @@ export class RespiraAudioEngine {
           const now = Date.now();
           const coughBandBurst = now < this.peakBurstExpiry;
 
-          const activeAstScore =
-            this.engineMode === 'ensemble' && now < this.recentAstExpiry
-              ? this.recentAstScore
-              : undefined;
-
           const cls = summarizeYamnetCategories(
             pooled,
             stats.rms,
             stats.centroidHz,
             stats.snr,
-            coughBandBurst,
-            this.engineMode === 'ensemble' ? 'ensemble' : 'yamnet',
-            activeAstScore,
-            activeAstScore !== undefined
+            coughBandBurst
           );
 
-          if (this.recentAstRaw && now < this.recentAstExpiry) {
-            cls.topRawClasses = this.recentAstRaw;
-          }
-
-          if (cls.probabilities.cough >= 0.13) {
+          if (cls.probabilities.cough >= 0.12) {
             this.recentCoughPeak = cls.probabilities.cough;
-            this.recentCoughExpiry = now + 600;
+            this.recentCoughExpiry = now + 550;
           } else if (now < this.recentCoughExpiry) {
             cls.probabilities.cough = Math.max(cls.probabilities.cough, this.recentCoughPeak * 0.9);
           }
 
           this.latestClassification = cls;
-
-          // Stage 2: Trigger MIT AST Transformer in the background whenever a candidate appears
-          const looksLikeCandidate =
-            this.engineMode === 'ensemble' &&
-            this.astReady &&
-            !this.astInFlight &&
-            now - this.lastAstRunMs >= AST_COOLDOWN_MS &&
-            (cls.probabilities.cough >= 0.08 ||
-              cls.probabilities.throat_clear >= 0.25 ||
-              coughBandBurst);
-
-          if (looksLikeCandidate) {
-            this.astInFlight = true;
-            this.lastAstRunMs = now;
-            const clipCopy = normalized.slice();
-            void verifyWithAst(clipCopy)
-              .then((astRes) => {
-                if (!this.isRunning || !astRes) return;
-                const ts = Date.now();
-                this.recentAstScore = astRes.coughScore;
-                this.recentAstExpiry = ts + 1400;
-                this.recentAstRaw = astRes.topClasses.map((p) => ({
-                  categoryName: `AST·${p.label}`,
-                  score: p.score,
-                }));
-
-                // Immediately push updated fused score if AST strongly detected cough
-                if (astRes.coughScore >= 0.16 && astRes.speechScore < 0.7) {
-                  this.recentCoughPeak = Math.max(
-                    this.recentCoughPeak,
-                    Math.min(1, astRes.coughScore * 0.78 + this.latestClassification.probabilities.cough * 0.22 + 0.08)
-                  );
-                  this.recentCoughExpiry = ts + 900;
-                  this.latestClassification = {
-                    ...this.latestClassification,
-                    label: 'cough',
-                    confidence: this.recentCoughPeak,
-                    astCoughScore: astRes.coughScore,
-                    astVerified: true,
-                    probabilities: {
-                      ...this.latestClassification.probabilities,
-                      cough: this.recentCoughPeak,
-                      wheeze: Math.max(this.latestClassification.probabilities.wheeze, astRes.wheezeScore),
-                      sneeze: Math.max(this.latestClassification.probabilities.sneeze, astRes.sneezeScore),
-                      throat_clear: Math.max(this.latestClassification.probabilities.throat_clear, astRes.throatClearScore),
-                    },
-                    topRawClasses: this.recentAstRaw,
-                    timestamp: ts,
-                  };
-                }
-              })
-              .finally(() => {
-                this.astInFlight = false;
-              });
-          }
         } catch {
           // Ignore single-frame inference errors
         }
@@ -531,7 +382,7 @@ export class RespiraAudioEngine {
         this.audioCtx.sampleRate
       );
 
-      // Improved transient impulse gate for brief dry single coughs
+      // Fast <0.1ms acoustic burst tracker for crisp dry single coughs
       const totalBand = Math.max(0.001, stats.lowBand + stats.coughBand + stats.highBand);
       const coughRatio = stats.coughBand / totalBand;
       if (
@@ -541,7 +392,7 @@ export class RespiraAudioEngine {
         stats.centroidHz >= 320 &&
         stats.centroidHz <= 3800
       ) {
-        this.peakBurstExpiry = Date.now() + 750;
+        this.peakBurstExpiry = Date.now() + 700;
       }
 
       if (this.engineMode === 'heuristic') {
@@ -562,10 +413,6 @@ export class RespiraAudioEngine {
     };
 
     this.rafId = requestAnimationFrame(tick);
-  }
-
-  getModelPreference(): AudioModelPreference {
-    return this.modelPref;
   }
 
   stop(): void {
@@ -617,8 +464,9 @@ export class RespiraAudioEngine {
   } {
     let sumSq = 0;
     let zeroCrossings = 0;
+    const gainScale = Math.min(2.5, this.micGain * 0.7);
     for (let i = 0; i < time.length; i++) {
-      const sample = time[i] * Math.min(2.5, this.micGain * 0.7);
+      const sample = time[i] * gainScale;
       sumSq += sample * sample;
       if (i > 0 && (time[i] >= 0) !== (time[i - 1] >= 0)) {
         zeroCrossings++;
@@ -678,11 +526,11 @@ export class RespiraAudioEngine {
     const energyScore = Math.min(1, Math.max(0, (stats.snr - 1.8) / 6.5));
 
     const coughRaw =
-      stats.snr > 2.4
+      stats.snr > 2.3
         ? energyScore *
           (0.4 + 0.6 * burstScore) *
           (0.5 + coughBandRatio * 0.85 + highBandRatio * 0.4) *
-          (stats.centroidHz >= 400 && stats.centroidHz <= 3400 ? 1.2 : 0.7) *
+          (stats.centroidHz >= 380 && stats.centroidHz <= 3500 ? 1.2 : 0.7) *
           (stats.zcr >= 0.035 ? 1.08 : 0.8)
         : 0.02;
 

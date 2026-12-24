@@ -16,7 +16,6 @@ import { RespiraAudioEngine } from '../lib/audioEngine';
 import { BOUT_GAP_MS } from '../lib/analytics';
 import type {
   AudioEngineStatus,
-  AudioModelPreference,
   CoughEvent,
   LiveClassification,
   SoundLabel,
@@ -66,11 +65,10 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastCoughTriggerRef = useRef<number>(0);
   const lastSecondaryLogRef = useRef<number>(0);
+  const lastUiSyncRef = useRef<number>(0);
 
   const [isListening, setIsListening] = useState(false);
   const [engineStatus, setEngineStatus] = useState<AudioEngineStatus>('idle');
-  const [modelPref, setModelPref] = useState<AudioModelPreference>('yamnet');
-  const [loadProgress, setLoadProgress] = useState<number>(0);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Lower default (22%) matches real laptop/phone room-mic scores & catches softer single coughs
@@ -89,7 +87,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       time: string;
       label: string;
       confidence: number;
-      engine: 'YAMNet' | 'YAMNet+AST' | 'Fallback';
+      engine: 'YAMNet' | 'Fallback';
       confirmed: boolean | undefined;
     }>
   >([]);
@@ -166,7 +164,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   const pushLog = (
     label: string,
     confidence: number,
-    engineMode: 'yamnet' | 'ensemble' | 'heuristic',
+    engineMode: 'yamnet' | 'heuristic',
     eventId = ''
   ) => {
     const now = Date.now();
@@ -181,12 +179,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
         }),
         label,
         confidence: Math.round(confidence * 100),
-        engine:
-          engineMode === 'ensemble'
-            ? 'YAMNet+AST'
-            : engineMode === 'yamnet'
-            ? 'YAMNet'
-            : 'Fallback',
+        engine: engineMode === 'yamnet' ? 'YAMNet' : 'Fallback',
         confirmed: undefined,
       },
       ...prev.slice(0, 14),
@@ -195,9 +188,8 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
 
   const registerCough = (
     confidence: number,
-    engineMode: 'yamnet' | 'ensemble' | 'heuristic',
-    viaBurst: boolean,
-    astVerified?: boolean
+    engineMode: 'yamnet' | 'heuristic',
+    viaBurst: boolean
   ) => {
     const now = Date.now();
     const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
@@ -217,11 +209,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       label: 'cough',
     });
 
-    const tag = astVerified
-      ? 'Cough (AST verified ✓)'
-      : viaBurst
-      ? 'Cough (burst+ML)'
-      : 'Cough logged';
+    const tag = viaBurst ? 'Cough (burst+ML)' : 'Cough logged';
     pushLog(isNewBout ? `${tag} · new bout` : `${tag} · same bout`, confidence, engineMode, eventId);
   };
 
@@ -233,7 +221,6 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       engineRef.current?.stop();
       setIsListening(false);
       setEngineStatus('idle');
-      setLoadProgress(0);
       return;
     }
 
@@ -242,22 +229,28 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       engine.setMicGain(micGain);
       engineRef.current = engine;
       setElapsedSec(0);
-      setLoadProgress(0);
+      lastUiSyncRef.current = 0;
       await engine.start(
         (waveform, cls) => {
-          setClassification(cls);
           const coughScore = cls.probabilities.cough;
           const isCoughHit = coughScore >= thresholdRef.current || cls.burstConfirmed;
+          // Keep waveform canvas silky-smooth at 60fps with ZERO React re-renders
           drawWaveform(waveform, isCoughHit);
 
+          // Throttle React state updates to ~8 fps (120ms) so UI never lags!
           const now = Date.now();
+          if (now - lastUiSyncRef.current >= 120) {
+            lastUiSyncRef.current = now;
+            setClassification(cls);
+          }
+
           if (isCoughHit && now - lastCoughTriggerRef.current >= cooldownRef.current) {
             lastCoughTriggerRef.current = now;
+            setClassification(cls);
             registerCough(
               coughScore,
               cls.engineMode,
-              cls.burstConfirmed && coughScore < thresholdRef.current,
-              cls.astVerified
+              cls.burstConfirmed && coughScore < thresholdRef.current
             );
           } else if (
             now - lastSecondaryLogRef.current >= 2200 &&
@@ -275,12 +268,10 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
             }
           }
         },
-        (status, note, progressPct) => {
+        (status, note) => {
           setEngineStatus(status);
           setStatusNote(note ?? null);
-          if (typeof progressPct === 'number') setLoadProgress(progressPct);
-        },
-        modelPref
+        }
       );
       setIsListening(true);
     } catch (err) {
@@ -330,16 +321,10 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight">Live Acoustic Monitor</h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Anti-aliased 16 kHz audio · Choose fast <strong>YAMNet</strong> or 2-stage <strong>YAMNet + MIT AST Transformer</strong> ensemble
+            Lightweight <strong>MediaPipe YAMNet</strong> ML (~4 MB) + fast burst confirmation · zero lag
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start">
-          {engineStatus === 'ensemble' && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-xs font-semibold">
-              <Cpu className="h-3.5 w-3.5" />
-              YAMNet + AST Active
-            </span>
-          )}
           {engineStatus === 'yamnet' && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-xs font-semibold">
               <Cpu className="h-3.5 w-3.5" />
@@ -349,7 +334,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
           {engineStatus === 'loading' && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 text-xs font-semibold">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Loading Model{loadProgress > 0 ? ` ${loadProgress}%` : '…'}
+              Loading YAMNet…
             </span>
           )}
           {engineStatus === 'heuristic' && (
@@ -365,52 +350,9 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
         </div>
       </div>
 
-      {/* ML Model Selector */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-900/75 border border-slate-800">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800 self-start">
-          <button
-            type="button"
-            disabled={isListening || engineStatus === 'loading'}
-            onClick={() => setModelPref('yamnet')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-              modelPref === 'yamnet'
-                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/35'
-                : 'text-slate-400 hover:text-slate-200 border border-transparent'
-            }`}
-          >
-            YAMNet (Fast · 4 MB)
-          </button>
-          <button
-            type="button"
-            disabled={isListening || engineStatus === 'loading'}
-            onClick={() => setModelPref('ensemble')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-              modelPref === 'ensemble'
-                ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/40'
-                : 'text-slate-400 hover:text-slate-200 border border-transparent'
-            }`}
-          >
-            YAMNet + AST Transformer (Best)
-          </button>
-        </div>
-        <p className="text-[11px] text-slate-400 leading-snug">
-          {modelPref === 'ensemble'
-            ? '2-stage cascade: YAMNet screens continuously; MIT AST (AudioSet mAP 0.459, ~90 MB cached) verifies cough candidates.'
-            : 'Fast real-time monitoring on phones & laptops. Switch to YAMNet + AST if soft coughs are missed.'}
-        </p>
-      </div>
-
       {statusNote && (
-        <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700 text-slate-300 text-xs space-y-2">
-          <p>{statusNote}</p>
-          {engineStatus === 'loading' && loadProgress > 0 && (
-            <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-indigo-400 transition-all duration-200"
-                style={{ width: `${loadProgress}%` }}
-              />
-            </div>
-          )}
+        <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700 text-slate-300 text-xs">
+          {statusNote}
         </div>
       )}
 
@@ -582,14 +524,11 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
             })}
           </div>
 
-          {/* Raw YAMNet / AST Top Predictions */}
-          {(classification.engineMode === 'yamnet' || classification.engineMode === 'ensemble') &&
-            classification.topRawClasses.length > 0 && (
+          {/* Raw YAMNet Top Predictions */}
+          {classification.engineMode === 'yamnet' && classification.topRawClasses.length > 0 && (
             <div className="pt-3 border-t border-slate-800">
               <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
-                {classification.engineMode === 'ensemble'
-                  ? 'Live AudioSet Output (YAMNet + AST Transformer)'
-                  : 'Live Raw YAMNet AudioSet Output'}
+                Live Raw YAMNet AudioSet Output
               </h4>
               <div className="flex flex-wrap gap-2">
                 {classification.topRawClasses.map((pred, idx) => (
@@ -687,7 +626,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       </div>
 
       <p className="text-[11px] text-slate-500 leading-relaxed">
-        *Privacy &amp; prototype note:* Audio is captured with echo cancellation disabled, passed through anti-aliased 16 kHz resampling &amp; adaptive gain normalization, and classified locally via <strong>Google YAMNet</strong> (fast mode) or the 2-stage <strong>YAMNet + MIT AST Transformer</strong> ONNX ensemble (`@huggingface/transformers`). Zero raw audio leaves your device.
+        *Privacy &amp; prototype note:* Audio is captured with echo cancellation disabled, passed through fast anti-aliased 16 kHz resampling &amp; adaptive gain normalization, and classified locally in WebAssembly with Google’s lightweight <strong>YAMNet</strong> model (~4 MB) + burst confirmation. Zero raw audio leaves your device.
       </p>
     </div>
   );

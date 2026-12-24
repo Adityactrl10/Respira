@@ -6,9 +6,7 @@ export type SoundLabel =
   | 'speech'
   | 'silence';
 
-export type AudioEngineStatus = 'idle' | 'loading' | 'yamnet' | 'ensemble' | 'heuristic';
-
-export type AudioModelPreference = 'yamnet' | 'ensemble';
+export type AudioEngineStatus = 'idle' | 'loading' | 'yamnet' | 'heuristic';
 
 export interface CoughEvent {
   id: string;
@@ -114,13 +112,9 @@ export interface LiveClassification {
   /** Ratio of current RMS vs ambient noise floor */
   snr: number;
   centroidHz: number;
-  engineMode: 'yamnet' | 'ensemble' | 'heuristic';
+  engineMode: 'yamnet' | 'heuristic';
   /** True when short cough impulse + ML probability combined to confirm detection */
   burstConfirmed: boolean;
-  /** Optional AST Transformer verification score when ensemble mode is active */
-  astCoughScore?: number;
-  /** True when AST Transformer verified the most recent candidate clip */
-  astVerified?: boolean;
   topRawClasses: RawAudioPrediction[];
   timestamp: number;
 }
