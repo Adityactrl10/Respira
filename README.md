@@ -9,8 +9,9 @@ Built as a cross-platform web app so patients and judges can run it directly in 
 ## Key Features
 
 - **Flare-Up Early Warning Score (0–100):** Combines 3-day cough bout acceleration, nocturnal cough share, PM2.5 air quality, and recent symptom check-ins with automatic red-flag alerts.
-- **On-Device Live Acoustic Monitor (MediaPipe YAMNet ML):**
-  - Runs Google’s pre-trained **YAMNet** model (521 AudioSet classes) locally in WebAssembly inside the browser — zero raw audio ever leaves the device.
+- **On-Device Live Acoustic Monitor (Dual ML: YAMNet + MIT AST Transformer):**
+  - Choose between **fast `YAMNet`** (`@mediapipe/tasks-audio`, ~4 MB, 521 AudioSet classes) or the **2-stage `YAMNet + MIT AST Transformer` Ensemble** (`@huggingface/transformers`, quantized `q8` ONNX, AudioSet `mAP 0.459`, cached locally after first load).
+  - Anti-aliased **16 kHz decimation**, 2.0s rolling window, and adaptive gain normalization prevent clipped or aliased dry single coughs.
   - Detects **Cough**, **Throat Clear**, **Sneeze / Sniff**, **Wheeze / Gasp**, and **Speech / Ambient**, with a live raw AudioSet prediction readout.
   - Configurable **confidence threshold** and **debounce cooldown** (prevents overlapping-window double counting).
   - **Cough bout clustering** (groups coughs within 8 seconds into clinical bouts).
