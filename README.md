@@ -15,11 +15,11 @@ Built as a cross-platform web app so patients and judges can run it directly in 
   - Configurable **confidence threshold** and **debounce cooldown** (prevents overlapping-window double counting).
   - **Cough bout clustering** (groups coughs within 8 seconds into clinical bouts).
   - **Real-only local readings** — zero fake or pre-seeded cough events; includes an automatic offline spectral fallback if the ML CDN is unreachable.
-- **Contactless Vitals Scan (3-Zone Multi-ROI + POS/CHROM Fusion rPPG):**
-  - Modeled after open-source research toolboxes (`phuselab/pyVHR` & `ubicomplab/rPPG-Toolbox`), running 100% locally in the browser with **zero API key and zero video uploaded**.
-  - Uses Google’s **478-point Face Landmarker** in WebAssembly to track **Forehead + Left Cheek + Right Cheek** simultaneously (rejects blankets, walls, hands, ears, nose, lips, and side profiles).
-  - Applies dual **POS** (Wang et al., 2017) + **CHROM** (de Haan & Jeanne, 2013) cross-spectrum fusion, **zero-phase Butterworth bandpass filtering**, parabolic sub-bin DFT interpolation, and **RMSSD HRV (ms)** peak analysis.
-  - Feeds resting **Heart Rate (BPM)**, **Breathing Rate (RPM)**, **HRV (ms)**, and **Signal Quality Index (SQI)** directly into the **Flare-Up Risk Score**, red-flag alerts, and **Doctor Brief**.
+- **Seismocardiography (SCG Chest Scan):**
+  - Uses your smartphone’s 3-axis accelerometer (`DeviceMotionEvent`) resting flat on the sternum — **no camera, no lighting needed, works in complete darkness**.
+  - Extracts sharp **AO (Aortic Valve Opening)** cardiac vibrations + energy envelope with **zero-phase Butterworth bandpass filtering**, dual **DFT + Autocorrelation** HR consensus, **HRV (`RMSSD` ms)**, and **chest-wall tilt breathing rate (RPM)**.
+  - Includes iOS Safari permission handling, 3-second audio/vibration countdown, flatness & motion-artifact gates, and honest hardware detection.
+  - Feeds resting **Heart Rate (BPM)**, **Breathing Rate (RPM)**, **HRV (ms)**, and **SQI** directly into the **Flare-Up Risk Score**, red-flag alerts, and **Doctor Brief**.
 - **Weekly Burden Check-In:** Structured quality-of-life survey (bout frequency, sleep disruption, daily task interference, energy, suspected triggers, medication adherence, and doctor notes).
 - **Trends & Environmental Correlation:**
   - Exact hour-aligned daily chart, 7-day daytime vs. nighttime split, and 30-day **Cough Bouts vs. PM2.5** overlay.

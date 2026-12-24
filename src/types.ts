@@ -133,8 +133,10 @@ export interface VitalsReading {
   signalQualityPct: number;
   /** Scan duration in seconds */
   durationSec: number;
+  /** Actual measured accelerometer sampling rate (Hz) */
+  sampleRateHz?: number;
   /** Method identifier */
-  method: 'pos-rppg' | 'pos-chrom-multi-roi';
+  method: 'scg';
 }
 
 export type NavTab = 'summary' | 'tracker' | 'vitals' | 'checkin' | 'trends' | 'report';

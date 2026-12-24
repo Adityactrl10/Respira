@@ -5,7 +5,7 @@ import { ReportView } from './components/ReportView';
 import { Sidebar } from './components/Sidebar';
 import { SummaryView } from './components/SummaryView';
 import { TrendsView } from './components/TrendsView';
-import { VitalsScanView } from './components/VitalsScanView';
+import { ScgScanView } from './components/ScgScanView';
 import { detectRedFlags } from './lib/analytics';
 import {
   fetchLiveAirQuality,
@@ -181,7 +181,7 @@ export default function App() {
           )}
 
           {activeTab === 'vitals' && (
-            <VitalsScanView
+            <ScgScanView
               vitals={state.vitals}
               onSaveReading={handleSaveVitals}
             />

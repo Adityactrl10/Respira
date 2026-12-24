@@ -20,7 +20,7 @@ interface SidebarProps {
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'summary', label: 'Summary', icon: Activity },
   { id: 'tracker', label: 'Live Tracker', icon: Mic },
-  { id: 'vitals', label: 'Vitals Scan', icon: HeartPulse },
+  { id: 'vitals', label: 'SCG Scan', icon: HeartPulse },
   { id: 'checkin', label: 'Check-In', icon: ClipboardCheck },
   { id: 'trends', label: 'Trends & AQI', icon: BarChart3 },
   { id: 'report', label: 'Doctor Brief', icon: FileText },

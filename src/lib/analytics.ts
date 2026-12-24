@@ -437,11 +437,11 @@ export function computeFlareRisk(
   if (latestVitals && latestVitals.signalQualityPct >= 25) {
     if (latestVitals.breathingRateRpm >= 22) {
       score += 16;
-      reasons.push(`Latest camera scan shows elevated breathing rate (${latestVitals.breathingRateRpm} breaths/min).`);
+      reasons.push(`Latest SCG scan shows elevated breathing rate (${latestVitals.breathingRateRpm} breaths/min).`);
     }
     if (latestVitals.heartRateBpm >= 100) {
       score += 10;
-      reasons.push(`Latest camera scan shows elevated resting heart rate (${latestVitals.heartRateBpm} BPM).`);
+      reasons.push(`Latest SCG scan shows elevated resting heart rate (${latestVitals.heartRateBpm} BPM).`);
     }
   }
 
@@ -522,7 +522,7 @@ export function detectRedFlags(
       id: 'elevated-rr',
       severity: latestVitals.breathingRateRpm >= 26 ? 'critical' : 'warning',
       title: `Elevated breathing rate (${latestVitals.breathingRateRpm} breaths/min)`,
-      detail: `Latest contactless rPPG scan measured ${latestVitals.breathingRateRpm} RPM and ${latestVitals.heartRateBpm} BPM (SQI ${latestVitals.signalQualityPct}%).`,
+      detail: `Latest SCG chest scan measured ${latestVitals.breathingRateRpm} RPM and ${latestVitals.heartRateBpm} BPM (SQI ${latestVitals.signalQualityPct}%).`,
       recommendation: 'Re-check while resting quietly; seek prompt clinical review if you feel short of breath.',
     });
   }
