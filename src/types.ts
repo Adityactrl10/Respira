@@ -1,4 +1,12 @@
-export type SoundLabel = 'cough' | 'throat_clear' | 'speech' | 'silence';
+export type SoundLabel =
+  | 'cough'
+  | 'throat_clear'
+  | 'sneeze'
+  | 'wheeze'
+  | 'speech'
+  | 'silence';
+
+export type AudioEngineStatus = 'idle' | 'loading' | 'yamnet' | 'heuristic';
 
 export interface CoughEvent {
   id: string;
@@ -57,12 +65,25 @@ export interface DailyAirQuality {
   cityLabel: string;
 }
 
+export interface RawAudioPrediction {
+  categoryName: string;
+  score: number;
+}
+
 export interface LiveClassification {
   label: SoundLabel;
   confidence: number;
   probabilities: Record<SoundLabel, number>;
   rmsEnergy: number;
+  /** Normalized mic volume meter in [0, 1] */
+  inputLevel: number;
+  /** Ratio of current RMS vs ambient noise floor */
+  snr: number;
   centroidHz: number;
+  engineMode: 'yamnet' | 'heuristic';
+  /** True when short cough impulse + YAMNet probability combined to confirm detection */
+  burstConfirmed: boolean;
+  topRawClasses: RawAudioPrediction[];
   timestamp: number;
 }
 

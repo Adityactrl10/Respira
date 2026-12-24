@@ -9,11 +9,12 @@ Built as a cross-platform web app so patients and judges can run it directly in 
 ## Key Features
 
 - **Flare-Up Early Warning Score (0–100):** Combines 3-day cough bout acceleration, nocturnal cough share, PM2.5 air quality, and recent symptom check-ins with automatic red-flag alerts.
-- **On-Device Live Acoustic Monitor:**
-  - Real-time waveform + FFT spectral/impulse screening inside the browser (zero raw audio ever leaves the device).
+- **On-Device Live Acoustic Monitor (MediaPipe YAMNet ML):**
+  - Runs Google’s pre-trained **YAMNet** model (521 AudioSet classes) locally in WebAssembly inside the browser — zero raw audio ever leaves the device.
+  - Detects **Cough**, **Throat Clear**, **Sneeze / Sniff**, **Wheeze / Gasp**, and **Speech / Ambient**, with a live raw AudioSet prediction readout.
   - Configurable **confidence threshold** and **debounce cooldown** (prevents overlapping-window double counting).
   - **Cough bout clustering** (groups coughs within 8 seconds into clinical bouts).
-  - **Real-only local readings** — zero fake or pre-seeded cough events; every recorded event comes directly from your live microphone or user check-in.
+  - **Real-only local readings** — zero fake or pre-seeded cough events; includes an automatic offline spectral fallback if the ML CDN is unreachable.
 - **Weekly Burden Check-In:** Structured quality-of-life survey (bout frequency, sleep disruption, daily task interference, energy, suspected triggers, medication adherence, and doctor notes).
 - **Trends & Environmental Correlation:**
   - Exact hour-aligned daily chart, 7-day daytime vs. nighttime split, and 30-day **Cough Bouts vs. PM2.5** overlay.
