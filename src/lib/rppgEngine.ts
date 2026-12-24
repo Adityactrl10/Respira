@@ -2,11 +2,15 @@
  * On-device contactless rPPG (remote photoplethysmography) engine.
  *
  * Implements the Plane-Orthogonal-to-Skin (POS) algorithm (Wang et al., IEEE TBME 2017)
- * directly on mean RGB values sampled from the forehead/upper-face ROI of a webcam stream.
+ * with mandatory safety gates so inanimate objects (walls, blankets, ceilings) do NOT
+ * produce fake heart rate readings:
  *
- * - Heart Rate (BPM): spectral peak in [0.8 Hz, 3.0 Hz] (48–180 BPM)
- * - Breathing Rate (RPM): low-frequency respiratory baseline/envelope peak in [0.13 Hz, 0.5 Hz] (8–30 BPM)
- * - Privacy: Only aggregate RGB averages are stored briefly in memory; 0 video bytes leave the device.
+ * 1. YCbCr Skin-Pixel Gate: requires >= 40% genuine skin-tone pixels inside the ROI
+ *    and averages RGB *only* across those skin pixels (ignoring hair/background).
+ * 2. Brightness & Stability Gate: rejects too dark, blown-out glare, or extreme motion.
+ * 3. Spectral SNR & Peak-Prominence Gate: rejects flat sensor noise and weak flicker peaks.
+ *
+ * Privacy: Only aggregate RGB averages are stored briefly in memory; 0 video bytes leave the device.
  */
 
 export interface RppgSample {
@@ -14,7 +18,17 @@ export interface RppgSample {
   r: number;
   g: number;
   b: number;
+  skinPct: number;
 }
+
+export type RppgHint =
+  | 'ok'
+  | 'no_skin'
+  | 'too_dark'
+  | 'too_bright'
+  | 'too_much_motion'
+  | 'calibrating'
+  | 'low_signal';
 
 export interface RppgEstimate {
   elapsedSec: number;
@@ -22,14 +36,73 @@ export interface RppgEstimate {
   heartRateBpm: number | null;
   breathingRateRpm: number | null;
   signalQualityPct: number;
+  skinPct: number;
   pulseWave: number[];
   breathWave: number[];
-  lightingHint: 'ok' | 'too_dark' | 'too_bright' | 'low_signal';
+  lightingHint: RppgHint;
 }
 
 const MAX_WINDOW_SEC = 18;
-const MIN_HR_WINDOW_SEC = 6;
+const MIN_HR_WINDOW_SEC = 7;
 const MIN_RR_WINDOW_SEC = 10;
+const MIN_SKIN_PCT = 40;
+const MIN_LOCK_SQI = 35;
+
+/**
+ * Classifies a pixel as human skin using standard YCbCr chrominance bounds
+ * (works across diverse skin tones while rejecting white/gray/blue blankets, walls, etc.).
+ */
+export function isSkinPixelYCbCr(r: number, g: number, b: number): boolean {
+  const y = 0.299 * r + 0.587 * g + 0.114 * b;
+  if (y < 42 || y > 240) return false;
+  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+  return cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
+}
+
+/**
+ * Extracts mean RGB strictly from skin pixels inside an RGBA ImageData ROI.
+ */
+export function extractSkinRoiStats(rgba: Uint8ClampedArray): {
+  r: number;
+  g: number;
+  b: number;
+  skinPct: number;
+  brightness: number;
+} {
+  let rSkin = 0;
+  let gSkin = 0;
+  let bSkin = 0;
+  let skinCount = 0;
+  let brightnessSum = 0;
+  const totalPx = rgba.length / 4;
+
+  for (let i = 0; i < rgba.length; i += 4) {
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    brightnessSum += (r + g + b) / 3;
+    if (isSkinPixelYCbCr(r, g, b)) {
+      rSkin += r;
+      gSkin += g;
+      bSkin += b;
+      skinCount += 1;
+    }
+  }
+
+  const brightness = totalPx > 0 ? brightnessSum / totalPx : 0;
+  const skinPct = totalPx > 0 ? Math.round((skinCount / totalPx) * 100) : 0;
+  if (skinCount === 0) {
+    return { r: 0, g: 0, b: 0, skinPct: 0, brightness };
+  }
+  return {
+    r: rSkin / skinCount,
+    g: gSkin / skinCount,
+    b: bSkin / skinCount,
+    skinPct,
+    brightness,
+  };
+}
 
 function mean(arr: number[]): number {
   if (arr.length === 0) return 0;
@@ -46,12 +119,7 @@ function std(arr: number[], avg = mean(arr)): number {
   return Math.sqrt(sum / arr.length);
 }
 
-/** Resamples unevenly-timed camera samples onto a uniform grid via linear interpolation. */
-function resampleUniform(
-  times: number[],
-  values: number[],
-  targetFs: number
-): number[] {
+function resampleUniform(times: number[], values: number[], targetFs: number): number[] {
   if (times.length < 4) return [];
   const t0 = times[0];
   const tEnd = times[times.length - 1];
@@ -71,7 +139,6 @@ function resampleUniform(
   return out;
 }
 
-/** Simple zero-mean moving-average high-pass / low-pass smoothing helper. */
 function movingAverage(signal: number[], win: number): number[] {
   const half = Math.max(1, Math.floor(win / 2));
   const out: number[] = new Array(signal.length);
@@ -96,14 +163,13 @@ function applyHamming(signal: number[]): number[] {
   return signal.map((v, i) => v * (0.54 - 0.46 * Math.cos((2 * Math.PI * i) / (n - 1))));
 }
 
-/** Computes spectral power peak and SNR within [minHz, maxHz] via exact DFT (tiny window, super fast). */
 function findSpectralPeak(
   signal: number[],
   fs: number,
   minHz: number,
   maxHz: number,
   stepHz: number
-): { peakHz: number; peakPower: number; snrRatio: number } {
+): { peakHz: number; snrRatio: number } {
   const windowed = applyHamming(signal);
   const n = windowed.length;
   let bestHz = minHz;
@@ -131,12 +197,9 @@ function findSpectralPeak(
 
   const avgPower = bins > 0 ? sumPower / bins : 1e-9;
   const snrRatio = avgPower > 0 ? bestPower / avgPower : 0;
-  return { peakHz: bestHz, peakPower: bestPower, snrRatio };
+  return { peakHz: bestHz, snrRatio };
 }
 
-/**
- * Plane-Orthogonal-to-Skin (POS) projection over sliding windows to isolate blood volume pulse.
- */
 function computePosPulse(r: number[], g: number[], b: number[], fs: number): number[] {
   const n = r.length;
   const winLen = Math.max(16, Math.round(fs * 1.6));
@@ -176,25 +239,94 @@ function computePosPulse(r: number[], g: number[], b: number[], fs: number): num
   return out;
 }
 
+function normalizeForPlot(arr: number[]): number[] {
+  if (arr.length === 0) return [];
+  const avg = mean(arr);
+  const s = std(arr, avg) || 1;
+  return arr.map((v) => Math.max(-2.5, Math.min(2.5, (v - avg) / s)));
+}
+
 export class RespiraRppgEngine {
   private samples: RppgSample[] = [];
   private smoothedHr: number | null = null;
   private smoothedRr: number | null = null;
+  private badSkinFrames = 0;
 
   reset(): void {
     this.samples = [];
     this.smoothedHr = null;
     this.smoothedRr = null;
+    this.badSkinFrames = 0;
   }
 
-  pushSample(tSec: number, r: number, g: number, b: number): RppgEstimate {
-    this.samples.push({ t: tSec, r, g, b });
+  pushRoiStats(
+    tSec: number,
+    r: number,
+    g: number,
+    b: number,
+    skinPct: number,
+    brightness: number
+  ): RppgEstimate {
+    // 1. Lighting gates
+    if (brightness < 45) {
+      this.reset();
+      return {
+        elapsedSec: 0,
+        fps: 0,
+        heartRateBpm: null,
+        breathingRateRpm: null,
+        signalQualityPct: 0,
+        skinPct,
+        pulseWave: [],
+        breathWave: [],
+        lightingHint: 'too_dark',
+      };
+    }
+
+    if (brightness > 238) {
+      this.reset();
+      return {
+        elapsedSec: 0,
+        fps: 0,
+        heartRateBpm: null,
+        breathingRateRpm: null,
+        signalQualityPct: 0,
+        skinPct,
+        pulseWave: [],
+        breathWave: [],
+        lightingHint: 'too_bright',
+      };
+    }
+
+    // 2. Mandatory skin-presence gate (blocks blankets, walls, pillows, ceilings!)
+    if (skinPct < MIN_SKIN_PCT) {
+      this.badSkinFrames += 1;
+      // Clear readings immediately after ~0.4s with no skin in the box
+      if (this.badSkinFrames >= 10) {
+        this.samples = [];
+        this.smoothedHr = null;
+        this.smoothedRr = null;
+      }
+      return {
+        elapsedSec: 0,
+        fps: 0,
+        heartRateBpm: null,
+        breathingRateRpm: null,
+        signalQualityPct: 0,
+        skinPct,
+        pulseWave: [],
+        breathWave: [],
+        lightingHint: 'no_skin',
+      };
+    }
+
+    this.badSkinFrames = 0;
+    this.samples.push({ t: tSec, r, g, b, skinPct });
     const cutoff = tSec - MAX_WINDOW_SEC;
     while (this.samples.length > 0 && this.samples[0].t < cutoff) {
       this.samples.shift();
     }
 
-    const brightness = (r + g + b) / 3;
     const elapsedSec =
       this.samples.length > 1
         ? this.samples[this.samples.length - 1].t - this.samples[0].t
@@ -202,89 +334,104 @@ export class RespiraRppgEngine {
     const fps =
       elapsedSec > 0.5 ? Math.round((this.samples.length - 1) / elapsedSec) : 0;
 
-    if (brightness < 45) {
-      return {
-        elapsedSec,
-        fps,
-        heartRateBpm: this.smoothedHr,
-        breathingRateRpm: this.smoothedRr,
-        signalQualityPct: 0,
-        pulseWave: [],
-        breathWave: [],
-        lightingHint: 'too_dark',
-      };
-    }
-
-    if (brightness > 240) {
-      return {
-        elapsedSec,
-        fps,
-        heartRateBpm: this.smoothedHr,
-        breathingRateRpm: this.smoothedRr,
-        signalQualityPct: 0,
-        pulseWave: [],
-        breathWave: [],
-        lightingHint: 'too_bright',
-      };
-    }
-
-    if (elapsedSec < MIN_HR_WINDOW_SEC || this.samples.length < 40) {
+    // 3. Check for extreme motion (large sudden jumps in skin brightness)
+    const recentG = this.samples.slice(-20).map((s) => s.g);
+    const motionStd = std(recentG);
+    if (motionStd > 14) {
       return {
         elapsedSec,
         fps,
         heartRateBpm: null,
         breathingRateRpm: null,
-        signalQualityPct: Math.min(25, Math.round((elapsedSec / MIN_HR_WINDOW_SEC) * 25)),
+        signalQualityPct: 0,
+        skinPct,
         pulseWave: [],
         breathWave: [],
-        lightingHint: 'low_signal',
+        lightingHint: 'too_much_motion',
+      };
+    }
+
+    if (elapsedSec < MIN_HR_WINDOW_SEC || this.samples.length < 45) {
+      return {
+        elapsedSec,
+        fps,
+        heartRateBpm: null,
+        breathingRateRpm: null,
+        signalQualityPct: 0,
+        skinPct,
+        pulseWave: [],
+        breathWave: [],
+        lightingHint: 'calibrating',
       };
     }
 
     const times = this.samples.map((s) => s.t);
-    const fs = 20; // Uniform 20 Hz grid is plenty for 0.13–3.0 Hz vitals
+    const fs = 20;
     const ru = resampleUniform(times, this.samples.map((s) => s.r), fs);
     const gu = resampleUniform(times, this.samples.map((s) => s.g), fs);
     const bu = resampleUniform(times, this.samples.map((s) => s.b), fs);
 
-    if (gu.length < fs * 4) {
+    if (gu.length < fs * 5) {
       return {
         elapsedSec,
         fps,
-        heartRateBpm: this.smoothedHr,
-        breathingRateRpm: this.smoothedRr,
-        signalQualityPct: 10,
+        heartRateBpm: null,
+        breathingRateRpm: null,
+        signalQualityPct: 0,
+        skinPct,
+        pulseWave: [],
+        breathWave: [],
+        lightingHint: 'calibrating',
+      };
+    }
+
+    // 4. Reject dead-flat static surfaces (zero real modulation)
+    const rawGreenAcStd = std(detrend(gu, fs, 1.0));
+    if (rawGreenAcStd < 0.08) {
+      this.smoothedHr = null;
+      this.smoothedRr = null;
+      return {
+        elapsedSec,
+        fps,
+        heartRateBpm: null,
+        breathingRateRpm: null,
+        signalQualityPct: 0,
+        skinPct,
         pulseWave: [],
         breathWave: [],
         lightingHint: 'low_signal',
       };
     }
 
-    // 1. Heart rate via POS + detrend + slight smoothing (0.8–3.0 Hz => 48–180 BPM)
+    // 5. Heart rate via POS + detrend + spectral SNR gate
     const rawPulse = computePosPulse(ru, gu, bu, fs);
     const bpPulse = movingAverage(detrend(rawPulse, fs, 0.8), 3);
     const hrPeak = findSpectralPeak(bpPulse, fs, 0.8, 2.8, 0.025);
     const rawHr = Math.round(hrPeak.peakHz * 60);
 
-    // Map spectral SNR (peak / average power) to an honest 0–100 Signal Quality Index
-    const sqi = Math.max(0, Math.min(100, Math.round(((hrPeak.snrRatio - 1.6) / 6.5) * 100)));
+    // Stricter SNR scaling so random flicker/noise stays below lock threshold
+    const sqi = Math.max(0, Math.min(100, Math.round(((hrPeak.snrRatio - 2.6) / 6.5) * 100)));
 
-    if (sqi >= 22) {
+    if (sqi >= MIN_LOCK_SQI) {
       this.smoothedHr =
-        this.smoothedHr === null ? rawHr : Math.round(this.smoothedHr * 0.65 + rawHr * 0.35);
+        this.smoothedHr === null ? rawHr : Math.round(this.smoothedHr * 0.68 + rawHr * 0.32);
+    } else if (sqi < 15) {
+      this.smoothedHr = null;
     }
 
-    // 2. Breathing rate via slow green-channel baseline modulation (0.13–0.50 Hz => 8–30 breaths/min)
+    // 6. Breathing rate via slow green-channel baseline modulation (only when face locked)
     let breathWave: number[] = [];
-    if (elapsedSec >= MIN_RR_WINDOW_SEC) {
+    if (elapsedSec >= MIN_RR_WINDOW_SEC && this.smoothedHr !== null) {
       const slowGreen = movingAverage(detrend(gu, fs, 7.0), Math.round(fs * 0.9));
       const rrPeak = findSpectralPeak(slowGreen, fs, 0.13, 0.48, 0.01);
       const rawRr = Math.round(rrPeak.peakHz * 60);
-      if (sqi >= 18 || rrPeak.snrRatio >= 2.2) {
+      if (rrPeak.snrRatio >= 2.8) {
         this.smoothedRr =
-          this.smoothedRr === null ? rawRr : Math.round(this.smoothedRr * 0.7 + rawRr * 0.3);
+          this.smoothedRr === null ? rawRr : Math.round(this.smoothedRr * 0.72 + rawRr * 0.28);
       }
       breathWave = normalizeForPlot(slowGreen.slice(-Math.min(slowGreen.length, fs * 10)));
+    } else if (this.smoothedHr === null) {
+      this.smoothedRr = null;
     }
 
     const pulseWave = normalizeForPlot(bpPulse.slice(-Math.min(bpPulse.length, fs * 6)));
@@ -295,16 +442,10 @@ export class RespiraRppgEngine {
       heartRateBpm: this.smoothedHr,
       breathingRateRpm: this.smoothedRr,
       signalQualityPct: sqi,
+      skinPct,
       pulseWave,
       breathWave,
-      lightingHint: sqi >= 22 ? 'ok' : 'low_signal',
+      lightingHint: sqi >= MIN_LOCK_SQI ? 'ok' : 'low_signal',
     };
   }
-}
-
-function normalizeForPlot(arr: number[]): number[] {
-  if (arr.length === 0) return [];
-  const avg = mean(arr);
-  const s = std(arr, avg) || 1;
-  return arr.map((v) => Math.max(-2.5, Math.min(2.5, (v - avg) / s)));
 }

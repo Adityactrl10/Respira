@@ -8,7 +8,11 @@ import {
   ShieldCheck,
   Wind,
 } from 'lucide-react';
-import { RespiraRppgEngine, type RppgEstimate } from '../lib/rppgEngine';
+import {
+  extractSkinRoiStats,
+  RespiraRppgEngine,
+  type RppgEstimate,
+} from '../lib/rppgEngine';
 import type { VitalsReading } from '../types';
 
 interface VitalsScanViewProps {
@@ -40,9 +44,10 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
     heartRateBpm: null,
     breathingRateRpm: null,
     signalQualityPct: 0,
+    skinPct: 0,
     pulseWave: [],
     breathWave: [],
-    lightingHint: 'low_signal',
+    lightingHint: 'no_skin',
   });
 
   const stopScan = () => {
@@ -161,23 +166,15 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
             const rw = Math.floor(c.width * 0.36);
             const rh = Math.floor(c.height * 0.24);
             const img = ctx.getImageData(rx, ry, rw, rh).data;
-
-            let rSum = 0;
-            let gSum = 0;
-            let bSum = 0;
-            const pxCount = rw * rh;
-            for (let i = 0; i < img.length; i += 4) {
-              rSum += img[i];
-              gSum += img[i + 1];
-              bSum += img[i + 2];
-            }
-
+            const roi = extractSkinRoiStats(img);
             const tSec = (performance.now() - startMsRef.current) / 1000;
-            const est = engineRef.current.pushSample(
+            const est = engineRef.current.pushRoiStats(
               tSec,
-              rSum / pxCount,
-              gSum / pxCount,
-              bSum / pxCount
+              roi.r,
+              roi.g,
+              roi.b,
+              roi.skinPct,
+              roi.brightness
             );
 
             const now = performance.now();
@@ -222,15 +219,25 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
 
   const progressPct = Math.min(100, Math.round((estimate.elapsedSec / SCAN_TARGET_SEC) * 100));
   const hintText =
-    estimate.lightingHint === 'too_dark'
+    estimate.lightingHint === 'no_skin'
+      ? `No face/skin detected in box (${estimate.skinPct}% skin match) — align your forehead`
+      : estimate.lightingHint === 'too_dark'
       ? 'Too dark — face a window or bright light'
       : estimate.lightingHint === 'too_bright'
       ? 'Too bright / glare — step slightly away from direct light'
+      : estimate.lightingHint === 'too_much_motion'
+      ? 'Too much movement — hold your head still'
       : estimate.lightingHint === 'ok'
       ? 'Signal locked — hold still & breathe normally'
-      : estimate.elapsedSec < 6
-      ? 'Calibrating pulse signal (takes ~6 seconds)…'
-      : 'Hold still and keep your forehead inside the box';
+      : estimate.lightingHint === 'calibrating'
+      ? `Skin detected (${estimate.skinPct}%) — calibrating pulse (~7 seconds)…`
+      : 'Weak pulse signal — improve lighting and hold still';
+
+  const canSave =
+    isScanning &&
+    estimate.heartRateBpm !== null &&
+    estimate.signalQualityPct >= 35 &&
+    estimate.skinPct >= 40;
 
   const sortedHistory = [...vitals].sort((a, b) => b.timestamp - a.timestamp);
 
@@ -276,11 +283,32 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
                 facingMode === 'user' && !selectedDeviceId ? 'scale-x-[-1]' : ''
               } ${isScanning ? 'opacity-100' : 'opacity-20'}`}
             />
-            {/* Forehead ROI Guide Box */}
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <div className="w-[36%] h-[24%] -translate-y-[65%] rounded-xl border-2 border-dashed border-cyan-400/80 shadow-[0_0_20px_rgba(34,211,238,0.2)] flex items-end justify-center pb-1">
-                <span className="text-[10px] font-semibold text-cyan-200 bg-slate-950/75 px-2 py-0.5 rounded">
-                  Forehead ROI
+            {/* Forehead ROI Guide Box (matches exact 32%/20%/36%/24% sampling region) */}
+            <div className="pointer-events-none absolute inset-0">
+              <div
+                style={{ left: '32%', top: '20%', width: '36%', height: '24%' }}
+                className={`absolute rounded-xl border-2 border-dashed flex items-end justify-center pb-1 transition-colors ${
+                  !isScanning
+                    ? 'border-cyan-400/80 shadow-[0_0_20px_rgba(34,211,238,0.2)]'
+                    : estimate.skinPct >= 40
+                    ? 'border-emerald-400 shadow-[0_0_20px_rgba(52,211,153,0.3)]'
+                    : 'border-rose-400 shadow-[0_0_20px_rgba(251,113,133,0.3)]'
+                }`}
+              >
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                    !isScanning
+                      ? 'text-cyan-200 bg-slate-950/75'
+                      : estimate.skinPct >= 40
+                      ? 'text-emerald-200 bg-emerald-950/80'
+                      : 'text-rose-200 bg-rose-950/80'
+                  }`}
+                >
+                  {isScanning
+                    ? estimate.skinPct >= 40
+                      ? `Skin OK · ${estimate.skinPct}%`
+                      : `No Skin · ${estimate.skinPct}%`
+                    : 'Forehead ROI'}
                 </span>
               </div>
             </div>
@@ -440,7 +468,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
 
             <button
               onClick={handleSave}
-              disabled={!isScanning || estimate.heartRateBpm === null}
+              disabled={!canSave}
               className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-sm font-semibold hover:bg-emerald-500/30 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="h-4 w-4" />
