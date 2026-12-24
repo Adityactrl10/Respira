@@ -24,12 +24,14 @@ import type {
   DailyAirQuality,
   NavTab,
   PatientProfile,
+  VitalsReading,
 } from '../types';
 
 interface SummaryViewProps {
   events: CoughEvent[];
   checkIns: CheckInEntry[];
   airQuality: DailyAirQuality[];
+  vitals: VitalsReading[];
   profile: PatientProfile;
   isFetchingAqi: boolean;
   aqiError: string | null;
@@ -43,6 +45,7 @@ export function SummaryView({
   events,
   checkIns,
   airQuality,
+  vitals,
   profile,
   isFetchingAqi,
   aqiError,
@@ -53,8 +56,8 @@ export function SummaryView({
 }: SummaryViewProps) {
   const { todayCount, weekAvgPerDay, monthAvgPerDay } = getCalendarAverages(events);
   const reports = buildPeriodReports(events, profile);
-  const flareRisk = computeFlareRisk(events, airQuality, checkIns, profile);
-  const alerts = detectRedFlags(events, airQuality, checkIns, profile);
+  const flareRisk = computeFlareRisk(events, airQuality, checkIns, profile, new Date(), vitals);
+  const alerts = detectRedFlags(events, airQuality, checkIns, profile, new Date(), vitals);
 
   const todayStart = startOfLocalDay().getTime();
   const todayBouts = clusterIntoBouts(

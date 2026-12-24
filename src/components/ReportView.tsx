@@ -11,20 +11,23 @@ import type {
   CoughEvent,
   DailyAirQuality,
   PatientProfile,
+  VitalsReading,
 } from '../types';
 
 interface ReportViewProps {
   events: CoughEvent[];
   checkIns: CheckInEntry[];
   airQuality: DailyAirQuality[];
+  vitals: VitalsReading[];
   profile: PatientProfile;
 }
 
-export function ReportView({ events, checkIns, airQuality, profile }: ReportViewProps) {
+export function ReportView({ events, checkIns, airQuality, vitals, profile }: ReportViewProps) {
   const reports = buildPeriodReports(events, profile);
-  const flareRisk = computeFlareRisk(events, airQuality, checkIns, profile);
-  const alerts = detectRedFlags(events, airQuality, checkIns, profile);
+  const flareRisk = computeFlareRisk(events, airQuality, checkIns, profile, new Date(), vitals);
+  const alerts = detectRedFlags(events, airQuality, checkIns, profile, new Date(), vitals);
   const latestCheckIn = [...checkIns].sort((a, b) => b.timestamp - a.timestamp)[0];
+  const latestVitals = [...vitals].sort((a, b) => b.timestamp - a.timestamp)[0];
 
   const aqiMap = new Map(airQuality.map((a) => [a.dateKey, a]));
   const monthly = getDailySeries(events, aqiMap, 30, profile);
@@ -203,6 +206,16 @@ export function ReportView({ events, checkIns, airQuality, profile }: ReportView
               <p>
                 <strong>PM2.5 ↔ Cough Bout Correlation:</strong>{' '}
                 {corr !== null ? `r = ${corr}` : 'Insufficient paired data'}
+              </p>
+              <p>
+                <strong>Latest Contactless Vitals:</strong>{' '}
+                {latestVitals
+                  ? `${latestVitals.heartRateBpm} BPM · ${
+                      latestVitals.breathingRateRpm > 0
+                        ? `${latestVitals.breathingRateRpm} breaths/min`
+                        : 'RR n/a'
+                    } (SQI ${latestVitals.signalQualityPct}%)`
+                  : 'No camera vitals scan recorded'}
               </p>
               <ul className="list-disc pl-4 space-y-0.5 pt-1 text-slate-600">
                 {flareRisk.reasons.map((reason, i) => (

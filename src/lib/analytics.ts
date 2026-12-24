@@ -7,6 +7,7 @@ import type {
   PatientProfile,
   PeriodReport,
   RedFlagAlert,
+  VitalsReading,
 } from '../types';
 
 export const BOUT_GAP_MS = 8_000;
@@ -368,13 +369,14 @@ export function computeFlareRisk(
   airQualityHistory: DailyAirQuality[],
   checkIns: CheckInEntry[],
   profile: PatientProfile,
-  now = new Date()
+  now = new Date(),
+  vitals: VitalsReading[] = []
 ): FlareRiskSummary {
-  if (onlyCoughs(events).length === 0 && checkIns.length === 0) {
+  if (onlyCoughs(events).length === 0 && checkIns.length === 0 && vitals.length === 0) {
     return {
       score: 0,
       level: 'Low',
-      reasons: ['No real cough readings or check-ins recorded yet. Start live tracking to build your baseline.'],
+      reasons: ['No real cough readings, vitals scans, or check-ins recorded yet. Start tracking to build your baseline.'],
     };
   }
 
@@ -431,6 +433,18 @@ export function computeFlareRisk(
     reasons.push('Latest check-in notes daily task interference.');
   }
 
+  const latestVitals = [...vitals].sort((a, b) => b.timestamp - a.timestamp)[0];
+  if (latestVitals && latestVitals.signalQualityPct >= 25) {
+    if (latestVitals.breathingRateRpm >= 22) {
+      score += 16;
+      reasons.push(`Latest camera scan shows elevated breathing rate (${latestVitals.breathingRateRpm} breaths/min).`);
+    }
+    if (latestVitals.heartRateBpm >= 100) {
+      score += 10;
+      reasons.push(`Latest camera scan shows elevated resting heart rate (${latestVitals.heartRateBpm} BPM).`);
+    }
+  }
+
   score = Math.min(100, Math.max(0, Math.round(score)));
   const level: FlareRiskSummary['level'] =
     score >= 75 ? 'High' : score >= 50 ? 'Elevated' : score >= 30 ? 'Moderate' : 'Low';
@@ -443,7 +457,8 @@ export function detectRedFlags(
   airQualityHistory: DailyAirQuality[],
   checkIns: CheckInEntry[],
   profile: PatientProfile,
-  now = new Date()
+  now = new Date(),
+  vitals: VitalsReading[] = []
 ): RedFlagAlert[] {
   const alerts: RedFlagAlert[] = [];
   const aqiMap = new Map(airQualityHistory.map((a) => [a.dateKey, a]));
@@ -498,6 +513,17 @@ export function detectRedFlags(
       title: 'Sleep disrupted with no prescribed medication logged',
       detail: 'Your most recent check-in noted severe sleep disruption without logging cough medication.',
       recommendation: 'Confirm with your doctor whether rescue or controller medication should be adjusted.',
+    });
+  }
+
+  const latestVitals = [...vitals].sort((a, b) => b.timestamp - a.timestamp)[0];
+  if (latestVitals && latestVitals.signalQualityPct >= 25 && latestVitals.breathingRateRpm >= 22) {
+    alerts.push({
+      id: 'elevated-rr',
+      severity: latestVitals.breathingRateRpm >= 26 ? 'critical' : 'warning',
+      title: `Elevated breathing rate (${latestVitals.breathingRateRpm} breaths/min)`,
+      detail: `Latest contactless rPPG scan measured ${latestVitals.breathingRateRpm} RPM and ${latestVitals.heartRateBpm} BPM (SQI ${latestVitals.signalQualityPct}%).`,
+      recommendation: 'Re-check while resting quietly; seek prompt clinical review if you feel short of breath.',
     });
   }
 

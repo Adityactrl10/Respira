@@ -120,4 +120,19 @@ export interface PeriodReport {
   nighttimeSharePct: number;
 }
 
-export type NavTab = 'summary' | 'tracker' | 'checkin' | 'trends' | 'report';
+export interface VitalsReading {
+  id: string;
+  timestamp: number;
+  /** Resting heart rate in beats per minute */
+  heartRateBpm: number;
+  /** Breathing / respiratory rate in breaths per minute */
+  breathingRateRpm: number;
+  /** Signal Quality Index in [0, 100] */
+  signalQualityPct: number;
+  /** Scan duration in seconds */
+  durationSec: number;
+  /** Method identifier */
+  method: 'pos-rppg';
+}
+
+export type NavTab = 'summary' | 'tracker' | 'vitals' | 'checkin' | 'trends' | 'report';

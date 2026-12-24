@@ -3,6 +3,7 @@ import {
   BarChart3,
   ClipboardCheck,
   FileText,
+  HeartPulse,
   Mic,
   ShieldCheck,
   Wind,
@@ -19,6 +20,7 @@ interface SidebarProps {
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'summary', label: 'Summary', icon: Activity },
   { id: 'tracker', label: 'Live Tracker', icon: Mic },
+  { id: 'vitals', label: 'Vitals Scan', icon: HeartPulse },
   { id: 'checkin', label: 'Check-In', icon: ClipboardCheck },
   { id: 'trends', label: 'Trends & AQI', icon: BarChart3 },
   { id: 'report', label: 'Doctor Brief', icon: FileText },
@@ -95,7 +97,7 @@ export function Sidebar({ activeTab, onSelect, alertCount, isTrackingLive }: Sid
       </header>
 
       {/* Mobile Bottom Nav */}
-      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-5 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 px-1 py-1.5">
+      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-6 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 px-1 py-1.5">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
           return (

@@ -5,6 +5,7 @@ import { ReportView } from './components/ReportView';
 import { Sidebar } from './components/Sidebar';
 import { SummaryView } from './components/SummaryView';
 import { TrendsView } from './components/TrendsView';
+import { VitalsScanView } from './components/VitalsScanView';
 import { detectRedFlags } from './lib/analytics';
 import {
   fetchLiveAirQuality,
@@ -12,7 +13,7 @@ import {
   getCurrentCoordinates,
 } from './lib/aqi';
 import { clearAllLocalData, loadState, saveState, type RespiraState } from './lib/storage';
-import type { CheckInEntry, CoughEvent, NavTab } from './types';
+import type { CheckInEntry, CoughEvent, NavTab, VitalsReading } from './types';
 
 export default function App() {
   const [state, setState] = useState<RespiraState>(() => loadState());
@@ -26,9 +27,24 @@ export default function App() {
   }, [state]);
 
   const alerts = useMemo(
-    () => detectRedFlags(state.events, state.airQuality, state.checkIns, state.profile),
-    [state.events, state.airQuality, state.checkIns, state.profile]
+    () =>
+      detectRedFlags(
+        state.events,
+        state.airQuality,
+        state.checkIns,
+        state.profile,
+        new Date(),
+        state.vitals
+      ),
+    [state.events, state.airQuality, state.checkIns, state.profile, state.vitals]
   );
+
+  const handleSaveVitals = useCallback((reading: VitalsReading) => {
+    setState((prev) => ({
+      ...prev,
+      vitals: [...prev.vitals, reading],
+    }));
+  }, []);
 
   const handleRecordEvent = useCallback((event: CoughEvent) => {
     setState((prev) => ({
@@ -146,6 +162,7 @@ export default function App() {
               events={state.events}
               checkIns={state.checkIns}
               airQuality={state.airQuality}
+              vitals={state.vitals}
               profile={state.profile}
               isFetchingAqi={isFetchingAqi}
               aqiError={aqiError}
@@ -160,6 +177,13 @@ export default function App() {
             <LiveTrackerView
               onRecordEvent={handleRecordEvent}
               onListeningChange={setIsTrackingLive}
+            />
+          )}
+
+          {activeTab === 'vitals' && (
+            <VitalsScanView
+              vitals={state.vitals}
+              onSaveReading={handleSaveVitals}
             />
           )}
 
@@ -188,6 +212,7 @@ export default function App() {
               events={state.events}
               checkIns={state.checkIns}
               airQuality={state.airQuality}
+              vitals={state.vitals}
               profile={state.profile}
             />
           )}

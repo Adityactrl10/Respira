@@ -1,10 +1,11 @@
-import type { CheckInEntry, CoughEvent, DailyAirQuality, PatientProfile } from '../types';
+import type { CheckInEntry, CoughEvent, DailyAirQuality, PatientProfile, VitalsReading } from '../types';
 import { DEFAULT_PROFILE } from './seedData';
 
 const STORAGE_KEYS = {
   events: 'respira.v3.events',
   checkIns: 'respira.v3.checkIns',
   airQuality: 'respira.v3.airQuality',
+  vitals: 'respira.v3.vitals',
   profile: 'respira.v3.profile',
 } as const;
 
@@ -12,6 +13,7 @@ export interface RespiraState {
   events: CoughEvent[];
   checkIns: CheckInEntry[];
   airQuality: DailyAirQuality[];
+  vitals: VitalsReading[];
   profile: PatientProfile;
 }
 
@@ -25,7 +27,6 @@ function safeParse<T>(raw: string | null): T | null {
 }
 
 export function loadState(): RespiraState {
-  // Remove legacy storage versions (clears old seeded data and old default New Delhi city)
   try {
     for (const v of ['v1', 'v2']) {
       localStorage.removeItem(`respira.${v}.events`);
@@ -40,12 +41,14 @@ export function loadState(): RespiraState {
   const savedEvents = safeParse<CoughEvent[]>(localStorage.getItem(STORAGE_KEYS.events));
   const savedCheckIns = safeParse<CheckInEntry[]>(localStorage.getItem(STORAGE_KEYS.checkIns));
   const savedAqi = safeParse<DailyAirQuality[]>(localStorage.getItem(STORAGE_KEYS.airQuality));
+  const savedVitals = safeParse<VitalsReading[]>(localStorage.getItem(STORAGE_KEYS.vitals));
   const savedProfile = safeParse<PatientProfile>(localStorage.getItem(STORAGE_KEYS.profile));
 
   const initial: RespiraState = {
     events: savedEvents ?? [],
     checkIns: savedCheckIns ?? [],
     airQuality: savedAqi ?? [],
+    vitals: savedVitals ?? [],
     profile: savedProfile ?? DEFAULT_PROFILE,
   };
   saveState(initial);
@@ -57,6 +60,7 @@ export function saveState(state: RespiraState): void {
     localStorage.setItem(STORAGE_KEYS.events, JSON.stringify(state.events));
     localStorage.setItem(STORAGE_KEYS.checkIns, JSON.stringify(state.checkIns));
     localStorage.setItem(STORAGE_KEYS.airQuality, JSON.stringify(state.airQuality));
+    localStorage.setItem(STORAGE_KEYS.vitals, JSON.stringify(state.vitals));
     localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(state.profile));
   } catch {
     // Ignore storage quota errors in private browsing
@@ -68,6 +72,7 @@ export function clearAllLocalData(profile: PatientProfile): RespiraState {
     events: [],
     checkIns: [],
     airQuality: [],
+    vitals: [],
     profile,
   };
   saveState(next);
