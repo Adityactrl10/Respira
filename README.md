@@ -15,10 +15,10 @@ Built as a cross-platform web app so patients and judges can run it directly in 
   - Configurable **confidence threshold** and **debounce cooldown** (prevents overlapping-window double counting).
   - **Cough bout clustering** (groups coughs within 8 seconds into clinical bouts).
   - **Real-only local readings** — zero fake or pre-seeded cough events; includes an automatic offline spectral fallback if the ML CDN is unreachable.
-- **Seismocardiography (SCG Chest Scan):**
-  - Uses your smartphone’s 3-axis accelerometer (`DeviceMotionEvent`) resting flat on the sternum — **no camera, no lighting needed, works in complete darkness**.
-  - Extracts sharp **AO (Aortic Valve Opening)** cardiac vibrations + energy envelope with **zero-phase Butterworth bandpass filtering**, dual **DFT + Autocorrelation** HR consensus, **HRV (`RMSSD` ms)**, and **chest-wall tilt breathing rate (RPM)**.
-  - Includes iOS Safari permission handling, 3-second audio/vibration countdown, flatness & motion-artifact gates, and honest hardware detection.
+- **SCG + GCG Cardio-Wave Scan (Seismocardiography + Gyrocardiography):**
+  - Uses your smartphone’s 3-axis accelerometer **and** gyroscope (`DeviceMotionEvent`) resting flat on the sternum — **no camera, no lighting needed, works in complete darkness**.
+  - Extracts **AO (Aortic Valve Opening)** cardiac vibrations + rotational recoil with **zero-phase Butterworth bandpass filtering**, dual **DFT + Autocorrelation** HR consensus, **Systole → Diastole ensemble beat template**, **beat-to-beat IBI distribution**, **HRV (`RMSSD` & `SDNN`)**, and **chest-wall tilt breathing rate (RPM)**.
+  - Includes **30s / 60s scan modes**, **Screen Wake Lock**, iOS Safari permission handling, 3-second audio/vibration countdown, flatness & motion-artifact gates, and **CSV export**.
   - Feeds resting **Heart Rate (BPM)**, **Breathing Rate (RPM)**, **HRV (ms)**, and **SQI** directly into the **Flare-Up Risk Score**, red-flag alerts, and **Doctor Brief**.
 - **Weekly Burden Check-In:** Structured quality-of-life survey (bout frequency, sleep disruption, daily task interference, energy, suspected triggers, medication adherence, and doctor notes).
 - **Trends & Environmental Correlation:**

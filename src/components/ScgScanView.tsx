@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
+  Download,
   HeartPulse,
   Play,
   ShieldCheck,
@@ -17,10 +18,12 @@ interface ScgScanViewProps {
   onSaveReading: (reading: VitalsReading) => void;
 }
 
-const SCAN_TARGET_SEC = 25;
-
 interface DeviceMotionPermissionAPI {
   requestPermission?: () => Promise<'granted' | 'denied'>;
+}
+
+interface WakeLockSentinelLike {
+  release: () => Promise<void>;
 }
 
 function playCueBeep(freq = 660, durationSec = 0.14): void {
@@ -46,16 +49,19 @@ function playCueBeep(freq = 660, durationSec = 0.14): void {
 export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
   const cardiacCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const envelopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ensembleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const breathCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RespiraScgEngine>(new RespiraScgEngine());
   const startMsRef = useRef<number>(0);
   const receivedSampleRef = useRef<boolean>(false);
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const noSensorTimerRef = useRef<number | null>(null);
   const computeTimerRef = useRef<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
   const listenerRef = useRef<((e: DeviceMotionEvent) => void) | null>(null);
 
-  const [phase, setPhase] = useState<'idle' | 'countdown' | 'scanning'>('idle');
+  const [targetSec, setTargetSec] = useState<30 | 60>(60);
+  const [phase, setPhase] = useState<'idle' | 'countdown' | 'scanning' | 'complete'>('idle');
   const [countdown, setCountdown] = useState(3);
   const [error, setError] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState(false);
@@ -63,7 +69,15 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
     engineRef.current.emptyEstimate('calibrating')
   );
 
-  const drawWave = (canvas: HTMLCanvasElement | null, data: number[], color: string) => {
+  const targetSecRef = useRef<number>(targetSec);
+  targetSecRef.current = targetSec;
+
+  const drawWave = (
+    canvas: HTMLCanvasElement | null,
+    data: number[],
+    color: string,
+    beatIndices: number[] = []
+  ) => {
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -71,8 +85,16 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
     ctx.fillStyle = '#091120';
     ctx.fillRect(0, 0, width, height);
 
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    // Subtle clinical grid lines
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
     ctx.lineWidth = 1;
+    for (let x = 0; x < width; x += 48) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
     ctx.beginPath();
     ctx.moveTo(0, height / 2);
     ctx.lineTo(width, height / 2);
@@ -80,7 +102,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
 
     if (data.length < 2) return;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 2.1;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     for (let i = 0; i < data.length; i++) {
       const x = (i / (data.length - 1)) * width;
@@ -89,6 +111,49 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
+
+    // Draw glowing dots on detected systolic AO beats
+    if (beatIndices.length > 0) {
+      for (const idx of beatIndices) {
+        if (idx < 0 || idx >= data.length) continue;
+        const x = (idx / (data.length - 1)) * width;
+        const y = height / 2 - (data[idx] / 2.6) * (height * 0.42);
+        ctx.beginPath();
+        ctx.arc(x, y, 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#fb7185';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      }
+    }
+  };
+
+  const renderAllWaves = (est: ScgEstimate) => {
+    drawWave(cardiacCanvasRef.current, est.cardiacWave, '#fb7185');
+    drawWave(envelopeCanvasRef.current, est.envelopeWave, '#22d3ee', est.envelopeBeatIndices);
+    drawWave(ensembleCanvasRef.current, est.ensembleCycle, '#a78bfa');
+    drawWave(breathCanvasRef.current, est.breathWave, '#38bdf8');
+  };
+
+  const releaseWakeLock = () => {
+    if (wakeLockRef.current) {
+      void wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+    }
+  };
+
+  const requestWakeLock = async () => {
+    try {
+      const nav = navigator as unknown as {
+        wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
+      };
+      if (nav.wakeLock) {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // Ignore if wake lock unavailable
+    }
   };
 
   const cleanupTimersAndListener = () => {
@@ -108,15 +173,17 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       window.removeEventListener('devicemotion', listenerRef.current);
       listenerRef.current = null;
     }
+    releaseWakeLock();
   };
 
-  const stopScan = () => {
+  const stopScan = (markComplete = false) => {
     cleanupTimersAndListener();
-    setPhase('idle');
+    setPhase(markComplete ? 'complete' : 'idle');
   };
 
   useEffect(() => {
     return () => cleanupTimersAndListener();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const beginMotionCapture = () => {
@@ -125,16 +192,18 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
     startMsRef.current = performance.now();
     setEstimate(engineRef.current.emptyEstimate('calibrating'));
     setPhase('scanning');
+    void requestWakeLock();
     playCueBeep(740, 0.12);
     try {
       navigator.vibrate?.(80);
     } catch {
-      // Ignore if unsupported
+      // Ignore
     }
 
     const onMotion = (e: DeviceMotionEvent) => {
       const g = e.accelerationIncludingGravity;
       const lin = e.acceleration;
+      const rot = e.rotationRate;
       if (!g || (g.x === null && g.y === null && g.z === null)) return;
 
       receivedSampleRef.current = true;
@@ -145,30 +214,40 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
         ay: g.y ?? 0,
         az: g.z ?? 0,
         lz: typeof lin?.z === 'number' ? lin.z : undefined,
+        gx: typeof rot?.alpha === 'number' ? rot.alpha : undefined,
+        gy: typeof rot?.beta === 'number' ? rot.beta : undefined,
+        gz: typeof rot?.gamma === 'number' ? rot.gamma : undefined,
       });
     };
 
     listenerRef.current = onMotion;
     window.addEventListener('devicemotion', onMotion, { passive: true });
 
-    // Honest hardware check: if no accelerometer fires within 1.8s, alert user cleanly
     noSensorTimerRef.current = window.setTimeout(() => {
       if (!receivedSampleRef.current) {
         setEstimate(engineRef.current.emptyEstimate('no_sensor'));
         setError(
-          'No accelerometer detected on this device. Open your live Vercel HTTPS link on a smartphone and rest it flat on your chest (sternum).'
+          'No accelerometer/gyroscope detected on this device. Open your live Vercel HTTPS link on a smartphone and rest it flat on your sternum.'
         );
-        stopScan();
+        stopScan(false);
       }
     }, 1800);
 
-    // Update DSP metrics & waveforms every 240ms
     computeTimerRef.current = window.setInterval(() => {
       const est = engineRef.current.compute();
       setEstimate(est);
-      drawWave(cardiacCanvasRef.current, est.cardiacWave, '#fb7185');
-      drawWave(envelopeCanvasRef.current, est.envelopeWave, '#22d3ee');
-      drawWave(breathCanvasRef.current, est.breathWave, '#38bdf8');
+      renderAllWaves(est);
+
+      const elapsedWall = (performance.now() - startMsRef.current) / 1000;
+      if (elapsedWall >= targetSecRef.current) {
+        playCueBeep(880, 0.18);
+        try {
+          navigator.vibrate?.([100, 70, 140]);
+        } catch {
+          // Ignore
+        }
+        stopScan(true);
+      }
     }, 240);
   };
 
@@ -183,15 +262,12 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       return;
     }
 
-    // iOS 13+ requires requesting motion permission synchronously from a user tap
     const dm = DeviceMotionEvent as unknown as DeviceMotionPermissionAPI;
     if (typeof dm.requestPermission === 'function') {
       try {
         const perm = await dm.requestPermission();
         if (perm !== 'granted') {
-          setError(
-            'Motion & Orientation permission denied. Enable Motion access in Safari Settings to use SCG.'
-          );
+          setError('Motion & Orientation permission denied. Enable Motion access in Safari Settings.');
           return;
         }
       } catch {
@@ -200,7 +276,6 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       }
     }
 
-    // 3-second countdown so user can place the phone gently on their sternum
     setCountdown(3);
     setPhase('countdown');
     playCueBeep(520, 0.09);
@@ -229,25 +304,43 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       heartRateBpm: estimate.heartRateBpm,
       breathingRateRpm: estimate.breathingRateRpm ?? 0,
       hrvRmssdMs: estimate.hrvRmssdMs ?? 0,
+      sdnnMs: estimate.sdnnMs ?? 0,
+      avgIbiMs: estimate.avgIbiMs ?? 0,
+      beatCount: estimate.beatCount,
       signalQualityPct: estimate.signalQualityPct,
       durationSec: Math.round(estimate.elapsedSec),
       sampleRateHz: estimate.sampleRateHz,
-      method: 'scg',
+      usedGyroscope: estimate.usedGyroscope,
+      method: estimate.usedGyroscope ? 'scg-gcg' : 'scg',
     });
-    playCueBeep(880, 0.16);
-    try {
-      navigator.vibrate?.([80, 60, 120]);
-    } catch {
-      // Ignore
-    }
     setSavedBanner(true);
-    stopScan();
+    setPhase('idle');
     window.setTimeout(() => setSavedBanner(false), 3500);
   };
 
-  const progressPct = Math.min(100, Math.round((estimate.elapsedSec / SCAN_TARGET_SEC) * 100));
+  const exportCsv = () => {
+    if (vitals.length === 0) return;
+    const header = 'timestamp,heart_rate_bpm,breathing_rate_rpm,hrv_rmssd_ms,sdnn_ms,avg_ibi_ms,beats,sqi_pct,duration_sec,sample_rate_hz,method\n';
+    const rows = vitals
+      .map(
+        (v) =>
+          `${new Date(v.timestamp).toISOString()},${v.heartRateBpm},${v.breathingRateRpm},${v.hrvRmssdMs ?? ''},${v.sdnnMs ?? ''},${v.avgIbiMs ?? ''},${v.beatCount ?? ''},${v.signalQualityPct},${v.durationSec},${v.sampleRateHz ?? ''},${v.method}`
+      )
+      .join('\n');
+    const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'respira-scg-readings.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const progressPct = Math.min(100, Math.round((estimate.elapsedSec / targetSec) * 100));
   const hintText =
-    estimate.hint === 'no_sensor'
+    phase === 'complete'
+      ? `Scan complete (${Math.round(estimate.elapsedSec)}s) — review Cardio-Wave below & tap Save Reading`
+      : estimate.hint === 'no_sensor'
       ? 'No accelerometer detected — open on a smartphone over HTTPS'
       : estimate.hint === 'dead_sensor'
       ? 'Sensor values are flat (0 variance) — try a real phone'
@@ -256,41 +349,49 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       : estimate.hint === 'too_much_motion'
       ? `Too much movement (${estimate.motionG} g) — stay still & breathe gently`
       : estimate.hint === 'ok'
-      ? estimate.algorithmsAgree
-        ? 'SCG heartbeat locked (FFT + ACF agreed) — breathe normally'
-        : 'SCG signal locked — stabilizing FFT + ACF consensus'
+      ? estimate.usedGyroscope
+        ? 'SCG + GCG locked — capturing cardiac cycles…'
+        : 'SCG heartbeat locked — capturing cardiac cycles…'
       : estimate.hint === 'calibrating'
       ? `Reading chest vibrations (${estimate.sampleRateHz || '--'} Hz) — calibrating (~7s)…`
       : 'Low cardiac vibration — press phone gently flat against center of chest';
 
   const canSave =
-    phase === 'scanning' &&
+    (phase === 'scanning' || phase === 'complete') &&
     estimate.heartRateBpm !== null &&
     estimate.signalQualityPct >= 35;
 
   const sortedHistory = [...vitals].sort((a, b) => b.timestamp - a.timestamp);
+  const maxIbi = Math.max(1000, ...(estimate.ibiSeriesMs.length ? estimate.ibiSeriesMs : [1000]));
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight">
-            Seismocardiography (SCG)
+            SCG + GCG Cardio-Wave Scan
           </h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Phone accelerometer measures chest-wall heartbeat vibrations (<strong>AO peaks</strong>) & breathing tilt — no camera or lighting needed
+            Chest-placed accelerometer + gyroscope measures heartbeats, HRV cycles & breathing — zero camera
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-medium self-start">
-          <ShieldCheck className="h-3.5 w-3.5" />
-          100% On-Device Sensor
-        </span>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          {estimate.usedGyroscope && (phase === 'scanning' || phase === 'complete') && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-xs font-semibold">
+              SCG + GCG Fusion
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-medium">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            100% On-Device
+          </span>
+        </div>
       </div>
 
       {savedBanner && (
         <div className="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-sm">
           <CheckCircle2 className="h-4 w-4" />
-          SCG reading saved — Flare Risk Score and Doctor Brief updated!
+          SCG + GCG reading saved — Flare Risk Score and Doctor Brief updated!
         </div>
       )}
 
@@ -301,51 +402,70 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-        {/* Main SCG Panel */}
+        {/* Main SCG + GCG Panel */}
         <div className="xl:col-span-2 p-6 rounded-2xl bg-slate-900/75 border border-slate-800 space-y-5">
-          {/* Placement Instruction Banner */}
-          <div className="flex items-start gap-3.5 p-4 rounded-xl bg-slate-950/70 border border-slate-800">
-            <div className="h-10 w-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0">
-              <Smartphone className="h-5 w-5 text-cyan-300" />
+          {/* Placement Guide + Duration Selector */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0">
+                <Smartphone className="h-5 w-5 text-cyan-300" />
+              </div>
+              <div className="text-xs leading-relaxed text-slate-400">
+                <p className="font-semibold text-white text-sm">Supine Chest Placement</p>
+                <p className="mt-0.5">
+                  Lie flat, tap <strong className="text-slate-200">Start Scan</strong>, wait for the 3-second beep, then rest phone <strong className="text-slate-200">screen-up on your mid-sternum</strong>. Screen stays awake automatically.
+                </p>
+              </div>
             </div>
-            <div className="text-xs leading-relaxed text-slate-300">
-              <p className="font-semibold text-white text-sm">How to get a clean SCG reading</p>
-              <ol className="list-decimal pl-4 mt-1 space-y-0.5 text-slate-400">
-                <li>Lie flat or recline comfortably on a bed/sofa (works in complete darkness!).</li>
-                <li>Tap <strong className="text-slate-200">Start SCG Scan</strong> — you’ll get a <strong className="text-slate-200">3-second countdown</strong> beep.</li>
-                <li>Rest your phone <strong className="text-slate-200">flat, screen-up on the center of your chest (sternum)</strong> and stay still for 20–25s.</li>
-              </ol>
-            </div>
+            {phase === 'idle' && (
+              <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-700 shrink-0 self-start">
+                <button
+                  type="button"
+                  onClick={() => setTargetSec(30)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                    targetSec === 30 ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  30s Quick
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTargetSec(60)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                    targetSec === 60 ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  60s Full
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Countdown overlay or live status */}
           {phase === 'countdown' && (
-            <div className="py-6 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-center">
+            <div className="py-7 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-center">
               <p className="text-xs uppercase tracking-widest text-cyan-300 font-semibold">
-                Place phone flat on your sternum
+                Lie flat & place phone on your sternum
               </p>
               <p className="text-6xl font-bold text-white tabular-nums mt-1">{countdown}</p>
             </div>
           )}
 
-          {/* Progress & Sensor Telemetry */}
+          {/* Progress & Telemetry */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between text-xs gap-2">
               <span
                 className={
-                  phase !== 'scanning' || estimate.hint === 'ok' || estimate.hint === 'calibrating'
+                  phase === 'complete'
+                    ? 'text-emerald-300 font-semibold'
+                    : phase !== 'scanning' || estimate.hint === 'ok' || estimate.hint === 'calibrating'
                     ? 'text-slate-300'
                     : 'text-amber-300 font-medium'
                 }
               >
-                {phase === 'scanning'
-                  ? hintText
-                  : phase === 'countdown'
-                  ? 'Starting in a moment…'
-                  : 'Ready — place phone on chest after tapping Start'}
+                {phase === 'idle' ? 'Ready to record' : phase === 'countdown' ? 'Starting…' : hintText}
               </span>
               <span className="font-mono text-cyan-300 shrink-0">
-                {Math.min(SCAN_TARGET_SEC, Math.round(estimate.elapsedSec))}s / {SCAN_TARGET_SEC}s
+                {Math.min(targetSec, Math.round(estimate.elapsedSec))}s / {targetSec}s
               </span>
             </div>
             <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -355,10 +475,10 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
               />
             </div>
 
-            {phase === 'scanning' && (
+            {(phase === 'scanning' || phase === 'complete') && (
               <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
                 <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
-                  Rate: <strong className="text-cyan-300">{estimate.sampleRateHz} Hz</strong>
+                  {estimate.sampleRateHz} Hz
                 </span>
                 <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
                   Tilt: <strong className={estimate.tiltDeg <= 50 ? 'text-emerald-300' : 'text-amber-300'}>{estimate.tiltDeg}°</strong>
@@ -374,14 +494,14 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
                 )}
                 {estimate.algorithmsAgree && (
                   <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
-                    Agreement ✓
+                    Consensus ✓
                   </span>
                 )}
               </div>
             )}
           </div>
 
-          {/* 4 Live Vital Cards */}
+          {/* 4 Primary Vital Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
               <span className="inline-flex items-center gap-1 text-[11px] uppercase tracking-wider text-slate-400">
@@ -393,6 +513,11 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
                 </span>
                 <span className="text-[11px] text-slate-400">BPM</span>
               </div>
+              {estimate.minBpm !== null && estimate.maxBpm !== null && (
+                <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                  {estimate.minBpm}–{estimate.maxBpm} range
+                </p>
+              )}
             </div>
 
             <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
@@ -405,11 +530,12 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
                 </span>
                 <span className="text-[11px] text-slate-400">RPM</span>
               </div>
+              <p className="text-[10px] text-slate-500 font-mono mt-0.5">Chest tilt wave</p>
             </div>
 
             <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
               <span className="inline-flex items-center gap-1 text-[11px] uppercase tracking-wider text-slate-400">
-                <Activity className="h-3.5 w-3.5 text-purple-400" /> HRV
+                <Activity className="h-3.5 w-3.5 text-purple-400" /> HRV (RMSSD)
               </span>
               <div className="mt-1.5 flex items-baseline gap-1">
                 <span className="text-3xl font-bold text-white tabular-nums">
@@ -417,6 +543,9 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
                 </span>
                 <span className="text-[11px] text-slate-400">ms</span>
               </div>
+              <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                SDNN: {estimate.sdnnMs ?? '--'} ms
+              </p>
             </div>
 
             <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
@@ -437,60 +566,109 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
                 </span>
                 <span className="text-[11px] text-slate-400">%</span>
               </div>
+              <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                {estimate.regularityPct !== null ? `Reg: ${estimate.regularityPct}%` : `${estimate.beatCount} beats`}
+              </p>
             </div>
           </div>
 
-          {/* 3 Real SCG Waveforms */}
+          {/* Cardio-Wave Viewer (with Systolic AO Beat Markers) */}
           <div className="space-y-3">
             <div>
-              <p className="text-[11px] text-slate-400 mb-1">
-                SCG Z-Axis Cardiac Vibration (Zero-Phase Butterworth · AO Valve Peaks)
-              </p>
+              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                <span>Cardio-Wave Envelope (pink dots = detected systolic AO beats)</span>
+                <span className="font-mono text-cyan-300">
+                  Avg IBI: {estimate.avgIbiMs ? `${estimate.avgIbiMs} ms` : '--'}
+                </span>
+              </div>
               <canvas
-                ref={cardiacCanvasRef}
+                ref={envelopeCanvasRef}
                 width={680}
-                height={78}
-                className="w-full h-20 rounded-lg border border-slate-800 bg-[#091120]"
+                height={88}
+                className="w-full h-22 rounded-lg border border-slate-800 bg-[#091120]"
               />
             </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <p className="text-[11px] text-slate-400 mb-1">
-                  Cardiac Energy Envelope (0.75–2.9 Hz)
+                  Ensemble Cardiac Cycle (Avg Systole → Diastole)
                 </p>
                 <canvas
-                  ref={envelopeCanvasRef}
+                  ref={ensembleCanvasRef}
                   width={340}
-                  height={72}
-                  className="w-full h-18 rounded-lg border border-slate-800 bg-[#091120]"
+                  height={76}
+                  className="w-full h-19 rounded-lg border border-slate-800 bg-[#091120]"
                 />
               </div>
               <div>
                 <p className="text-[11px] text-slate-400 mb-1">
-                  Chest-Wall Respiratory Wave (0.13–0.48 Hz)
+                  Raw SCG Z-Axis Vibration (Butterworth Bandpass)
                 </p>
                 <canvas
-                  ref={breathCanvasRef}
+                  ref={cardiacCanvasRef}
                   width={340}
-                  height={72}
-                  className="w-full h-18 rounded-lg border border-slate-800 bg-[#091120]"
+                  height={76}
+                  className="w-full h-19 rounded-lg border border-slate-800 bg-[#091120]"
                 />
               </div>
             </div>
+
+            <div>
+              <p className="text-[11px] text-slate-400 mb-1">
+                Chest-Wall Respiratory Wave (0.13–0.48 Hz)
+              </p>
+              <canvas
+                ref={breathCanvasRef}
+                width={680}
+                height={68}
+                className="w-full h-17 rounded-lg border border-slate-800 bg-[#091120]"
+              />
+            </div>
+
+            {/* Cardiac Cycle (IBI) Distribution Bars */}
+            {estimate.ibiSeriesMs.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5">
+                  <span>Beat-to-Beat Cycle Lengths (IBI ms)</span>
+                  <span className="font-mono text-slate-500">
+                    {estimate.ibiSeriesMs.length} cycles
+                  </span>
+                </div>
+                <div className="h-12 flex items-end gap-1 px-2 py-1.5 rounded-lg bg-[#091120] border border-slate-800">
+                  {estimate.ibiSeriesMs.map((ibi, idx) => (
+                    <div
+                      key={idx}
+                      title={`${ibi} ms (${Math.round(60_000 / ibi)} BPM)`}
+                      className="flex-1 rounded-t bg-gradient-to-t from-cyan-500 to-purple-400 min-w-[4px]"
+                      style={{ height: `${Math.max(18, Math.round((ibi / maxIbi) * 100))}%` }}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
-              onClick={phase === 'idle' ? handleStart : stopScan}
+              onClick={phase === 'idle' || phase === 'complete' ? handleStart : () => stopScan(false)}
               className={`inline-flex items-center gap-2 px-5 py-3 rounded-xl font-semibold text-sm transition cursor-pointer shadow-lg ${
-                phase !== 'idle'
+                phase === 'scanning' || phase === 'countdown'
                   ? 'bg-rose-500 hover:bg-rose-600 text-white shadow-rose-500/25'
                   : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:brightness-110 text-white shadow-cyan-500/25'
               }`}
             >
-              {phase !== 'idle' ? <Square className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-              {phase === 'idle' ? 'Start SCG Scan' : 'Stop Scan'}
+              {phase === 'scanning' || phase === 'countdown' ? (
+                <Square className="h-4 w-4" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )}
+              {phase === 'scanning' || phase === 'countdown'
+                ? 'Stop Scan'
+                : phase === 'complete'
+                ? 'Scan Again'
+                : `Start ${targetSec}s Scan`}
             </button>
 
             <button
@@ -504,12 +682,23 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
           </div>
         </div>
 
-        {/* Saved SCG History */}
+        {/* Saved SCG History + CSV Export */}
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 space-y-3 h-fit">
-          <h3 className="text-sm font-semibold text-white">Saved SCG Readings</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">Saved SCG History</h3>
+            {vitals.length > 0 && (
+              <button
+                onClick={exportCsv}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                CSV
+              </button>
+            )}
+          </div>
           {sortedHistory.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center leading-relaxed">
-              No SCG scans saved yet. Open on your phone, rest it flat on your sternum, and run a 25-second scan.
+              No SCG scans saved yet. Open on your phone, lie flat, rest it on your mid-sternum, and complete a 30s or 60s scan.
             </p>
           ) : (
             sortedHistory.slice(0, 8).map((v) => (
@@ -550,6 +739,11 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
                     HRV
                   </span>
                 </div>
+                <p className="text-[10px] text-slate-500 font-mono">
+                  {v.method === 'scg-gcg' ? 'SCG+GCG' : 'SCG'} · {v.durationSec}s
+                  {v.avgIbiMs ? ` · IBI ${v.avgIbiMs}ms` : ''}
+                  {v.sdnnMs ? ` · SDNN ${v.sdnnMs}ms` : ''}
+                </p>
               </div>
             ))
           )}
@@ -557,7 +751,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       </div>
 
       <p className="text-[11px] text-slate-500 leading-relaxed">
-        *Clinical & privacy note:* Seismocardiography (SCG) uses your phone’s built-in 3-axis accelerometer (<code>DeviceMotionEvent</code>) strictly on-device with zero camera, zero microphone, and zero cloud upload. Works in complete darkness and automatically rejects motion/non-flat placement. Not a certified medical device.
+        *Wellness disclaimer:* Seismocardiography (SCG) + Gyrocardiography (GCG) uses your phone’s built-in accelerometer and gyroscope strictly on-device (zero camera, zero cloud upload). Intended for general wellness journaling only — <strong>not a medical device</strong> and does not diagnose arrhythmias such as AFib.
       </p>
     </div>
   );

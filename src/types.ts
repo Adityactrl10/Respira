@@ -129,14 +129,22 @@ export interface VitalsReading {
   breathingRateRpm: number;
   /** Heart rate variability (RMSSD in milliseconds, 0 if unavailable) */
   hrvRmssdMs?: number;
+  /** Standard deviation of NN intervals (SDNN in ms) */
+  sdnnMs?: number;
+  /** Average cardiac cycle length (IBI in ms) */
+  avgIbiMs?: number;
+  /** Total detected beats in the scan */
+  beatCount?: number;
   /** Signal Quality Index in [0, 100] */
   signalQualityPct: number;
   /** Scan duration in seconds */
   durationSec: number;
   /** Actual measured accelerometer sampling rate (Hz) */
   sampleRateHz?: number;
+  /** True when gyroscope (GCG) fused with accelerometer (SCG) */
+  usedGyroscope?: boolean;
   /** Method identifier */
-  method: 'scg';
+  method: 'scg' | 'scg-gcg';
 }
 
 export type NavTab = 'summary' | 'tracker' | 'vitals' | 'checkin' | 'trends' | 'report';
