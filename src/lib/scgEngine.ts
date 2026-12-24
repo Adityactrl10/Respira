@@ -71,13 +71,17 @@ export interface ScgEstimate {
   ibiSeriesMs: number[];
   /** Normalized chest-wall respiratory wave (last ~12s) */
   breathWave: number[];
+  /** Timestamp (seconds from scan start) of the most recent valid detected AO beat */
+  lastBeatTimeSec: number | null;
+  /** True only when strict anti-false-reading gates pass */
+  isReliableLock: boolean;
   hint: ScgHint;
 }
 
 const MAX_WINDOW_SEC = 65; // Holds a full 60s clinical recording for post-scan Cardio-Wave review
 const MIN_HR_WINDOW_SEC = 7;
 const MIN_RR_WINDOW_SEC = 10;
-const MIN_LOCK_SQI = 35;
+const MIN_LOCK_SQI = 48;
 
 function mean(arr: number[]): number {
   if (arr.length === 0) return 0;
@@ -409,6 +413,9 @@ export class RespiraScgEngine {
   private smoothedHr: number | null = null;
   private smoothedRr: number | null = null;
   private smoothedHrv: number | null = null;
+  private candidateHr: number | null = null;
+  private candidateStreak = 0;
+  private badQualityFrames = 0;
   private lastEstimate: ScgEstimate = this.emptyEstimate('calibrating');
 
   reset(): void {
@@ -416,6 +423,9 @@ export class RespiraScgEngine {
     this.smoothedHr = null;
     this.smoothedRr = null;
     this.smoothedHrv = null;
+    this.candidateHr = null;
+    this.candidateStreak = 0;
+    this.badQualityFrames = 0;
     this.lastEstimate = this.emptyEstimate('calibrating');
   }
 
@@ -445,6 +455,8 @@ export class RespiraScgEngine {
       ensembleCycle: [],
       ibiSeriesMs: [],
       breathWave: [],
+      lastBeatTimeSec: null,
+      isReliableLock: false,
       hint,
     };
   }
@@ -569,36 +581,95 @@ export class RespiraScgEngine {
     const acfHrBpm = acf.bpm;
 
     const diffBpm = acfHrBpm !== null ? Math.abs(fftHrBpm - acfHrBpm) : 99;
-    const algorithmsAgree = acfHrBpm !== null && diffBpm <= 8;
+    const algorithmsAgree = acfHrBpm !== null && diffBpm <= 10;
     const fusedHr = algorithmsAgree
       ? Math.round(fftHrBpm * 0.6 + (acfHrBpm as number) * 0.4)
       : fftHrBpm;
 
-    let sqi = Math.round(((fftSpec.snrRatio - 2.1) / 6.0) * 76 + acf.strength * 35);
-    if (usedGyroscope) sqi += 6;
-    if (algorithmsAgree) sqi += 14;
-    else if (acfHrBpm !== null && diffBpm > 20) sqi -= 22;
+    // Anti-false-reading gate 1: check physical vibration floor (rejects motionless desk/table noise)
+    const rawCardiacStd = std(cardiacScg);
+    const hasRealMicroVibration = rawCardiacStd >= 0.0022 || usedGyroscope;
+
+    let sqi = Math.round(((fftSpec.snrRatio - 2.4) / 6.2) * 74 + acf.strength * 38);
+    if (usedGyroscope) sqi += 5;
+    if (algorithmsAgree) sqi += 16;
+    else if (acfHrBpm !== null && diffBpm > 18) sqi -= 28;
+    else if (acfHrBpm === null) sqi -= 18;
+    if (!hasRealMicroVibration) sqi = Math.min(sqi, 20);
     sqi = Math.max(0, Math.min(100, sqi));
 
-    if (sqi >= MIN_LOCK_SQI) {
-      this.smoothedHr =
-        this.smoothedHr === null ? fusedHr : Math.round(this.smoothedHr * 0.65 + fusedHr * 0.35);
-    } else if (sqi < 15) {
-      this.smoothedHr = null;
+    // Anti-false-reading gate 2: require FFT+ACF agreement OR very strong SNR + ACF periodicity
+    const strongConsensus =
+      hasRealMicroVibration &&
+      sqi >= MIN_LOCK_SQI &&
+      (algorithmsAgree || (fftSpec.snrRatio >= 5.2 && acf.strength >= 0.3));
+
+    // Anti-false-reading gate 3: reject sudden impossible BPM jumps (>24 BPM) unless confirmed twice
+    if (strongConsensus) {
+      this.badQualityFrames = 0;
+      if (this.smoothedHr === null) {
+        if (this.candidateHr !== null && Math.abs(this.candidateHr - fusedHr) <= 10) {
+          this.candidateStreak += 1;
+          if (this.candidateStreak >= 2) {
+            this.smoothedHr = Math.round((this.candidateHr + fusedHr) / 2);
+            this.candidateHr = null;
+            this.candidateStreak = 0;
+          }
+        } else {
+          this.candidateHr = fusedHr;
+          this.candidateStreak = 1;
+        }
+      } else if (Math.abs(fusedHr - this.smoothedHr) <= 22) {
+        this.smoothedHr = Math.round(this.smoothedHr * 0.72 + fusedHr * 0.28);
+        this.candidateHr = null;
+        this.candidateStreak = 0;
+      } else {
+        // Large jump requires 3 consecutive consistent detections
+        if (this.candidateHr !== null && Math.abs(this.candidateHr - fusedHr) <= 8) {
+          this.candidateStreak += 1;
+          if (this.candidateStreak >= 3) {
+            this.smoothedHr = fusedHr;
+            this.candidateHr = null;
+            this.candidateStreak = 0;
+          }
+        } else {
+          this.candidateHr = fusedHr;
+          this.candidateStreak = 1;
+        }
+      }
+    } else {
+      this.badQualityFrames += 1;
+      if (this.badQualityFrames >= 6 || sqi < 22) {
+        this.smoothedHr = null;
+        this.smoothedHrv = null;
+        this.candidateHr = null;
+        this.candidateStreak = 0;
+      }
     }
 
     // 3. Systolic beat markers, IBI distribution, HRV (RMSSD & SDNN), and ensemble cycle
     const allPeaks =
       this.smoothedHr !== null ? detectSystolicBeats(chosenBvp, fs, this.smoothedHr) : [];
     const cycleStats = computeCycleStats(allPeaks, fs);
-    if (cycleStats.rmssdMs !== null) {
+    // Reject wildly erratic beat patterns as likely motion/table artifacts
+    const regularityOk =
+      cycleStats.regularityPct === null || cycleStats.regularityPct >= 38;
+    const isReliableLock =
+      this.smoothedHr !== null && strongConsensus && regularityOk && allPeaks.length >= 4;
+
+    if (cycleStats.rmssdMs !== null && isReliableLock) {
       this.smoothedHrv =
         this.smoothedHrv === null
           ? cycleStats.rmssdMs
           : Math.round(this.smoothedHrv * 0.7 + cycleStats.rmssdMs * 0.3);
-    } else if (this.smoothedHr === null) {
+    } else if (!this.smoothedHr) {
       this.smoothedHrv = null;
     }
+
+    const lastBeatTimeSec =
+      allPeaks.length > 0 && times.length > 0
+        ? times[0] + allPeaks[allPeaks.length - 1] / fs
+        : null;
 
     const ensembleCycle = buildEnsembleCycle(
       normalizeForPlot(cardiacScg),
@@ -676,7 +747,9 @@ export class RespiraScgEngine {
       ensembleCycle,
       ibiSeriesMs: cycleStats.ibis.slice(-24),
       breathWave,
-      hint: sqi >= MIN_LOCK_SQI ? 'ok' : 'low_signal',
+      lastBeatTimeSec,
+      isReliableLock,
+      hint: isReliableLock ? 'ok' : 'low_signal',
     };
 
     this.lastEstimate = estimate;

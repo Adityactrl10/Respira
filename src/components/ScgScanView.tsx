@@ -8,6 +8,8 @@ import {
   ShieldCheck,
   Smartphone,
   Square,
+  Volume2,
+  VolumeX,
   Wind,
 } from 'lucide-react';
 import { RespiraScgEngine, type ScgEstimate } from '../lib/scgEngine';
@@ -55,12 +57,17 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
   const startMsRef = useRef<number>(0);
   const receivedSampleRef = useRef<boolean>(false);
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const lastBeepedBeatSecRef = useRef<number | null>(null);
+  const beatSoundEnabledRef = useRef<boolean>(true);
   const noSensorTimerRef = useRef<number | null>(null);
   const computeTimerRef = useRef<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
   const listenerRef = useRef<((e: DeviceMotionEvent) => void) | null>(null);
 
   const [targetSec, setTargetSec] = useState<30 | 60>(60);
+  const [beatSoundOn, setBeatSoundOn] = useState(true);
+  const [heartFlash, setHeartFlash] = useState(false);
   const [phase, setPhase] = useState<'idle' | 'countdown' | 'scanning' | 'complete'>('idle');
   const [countdown, setCountdown] = useState(3);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +78,47 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
 
   const targetSecRef = useRef<number>(targetSec);
   targetSecRef.current = targetSec;
+  beatSoundEnabledRef.current = beatSoundOn;
+
+  const ensureAudioContext = (): AudioContext | null => {
+    try {
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        audioCtxRef.current = new AudioCtx();
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        void audioCtxRef.current.resume();
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Soft medical-monitor beep on each real detected systolic heartbeat (zero click/pop). */
+  const playHeartbeatBeep = () => {
+    if (!beatSoundEnabledRef.current) return;
+    const ctx = ensureAudioContext();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(920, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.075);
+    } catch {
+      // Ignore audio errors
+    }
+  };
 
   const drawWave = (
     canvas: HTMLCanvasElement | null,
@@ -182,7 +230,12 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
   };
 
   useEffect(() => {
-    return () => cleanupTimersAndListener();
+    return () => {
+      cleanupTimersAndListener();
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        void audioCtxRef.current.close().catch(() => {});
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -238,6 +291,19 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       setEstimate(est);
       renderAllWaves(est);
 
+      // Fire soft heartbeat beep + visual pulse ONLY when a real new AO beat passes strict gates
+      if (
+        est.isReliableLock &&
+        est.lastBeatTimeSec !== null &&
+        (lastBeepedBeatSecRef.current === null ||
+          est.lastBeatTimeSec > lastBeepedBeatSecRef.current + 0.25)
+      ) {
+        lastBeepedBeatSecRef.current = est.lastBeatTimeSec;
+        playHeartbeatBeep();
+        setHeartFlash(true);
+        window.setTimeout(() => setHeartFlash(false), 180);
+      }
+
       const elapsedWall = (performance.now() - startMsRef.current) / 1000;
       if (elapsedWall >= targetSecRef.current) {
         playCueBeep(880, 0.18);
@@ -275,6 +341,10 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
         return;
       }
     }
+
+    // Unlock Web Audio inside the user tap so heartbeat beeps work on iPhone Safari & Android Chrome
+    ensureAudioContext();
+    lastBeepedBeatSecRef.current = null;
 
     setCountdown(3);
     setPhase('countdown');
@@ -359,7 +429,8 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
   const canSave =
     (phase === 'scanning' || phase === 'complete') &&
     estimate.heartRateBpm !== null &&
-    estimate.signalQualityPct >= 35;
+    estimate.signalQualityPct >= 48 &&
+    estimate.beatCount >= 6;
 
   const sortedHistory = [...vitals].sort((a, b) => b.timestamp - a.timestamp);
   const maxIbi = Math.max(1000, ...(estimate.ibiSeriesMs.length ? estimate.ibiSeriesMs : [1000]));
@@ -376,6 +447,18 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start">
+          <button
+            type="button"
+            onClick={() => setBeatSoundOn((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold cursor-pointer transition ${
+              beatSoundOn
+                ? 'bg-rose-500/15 border-rose-500/35 text-rose-200 hover:bg-rose-500/25'
+                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {beatSoundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            {beatSoundOn ? 'Beat Beep On' : 'Beat Beep Off'}
+          </button>
           {estimate.usedGyroscope && (phase === 'scanning' || phase === 'complete') && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-xs font-semibold">
               SCG + GCG Fusion
@@ -503,9 +586,20 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
 
           {/* 4 Primary Vital Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div
+              className={`p-4 rounded-xl border transition-all duration-150 ${
+                heartFlash
+                  ? 'bg-rose-500/20 border-rose-400 shadow-lg shadow-rose-500/20 scale-[1.02]'
+                  : 'bg-slate-950/70 border-slate-800'
+              }`}
+            >
               <span className="inline-flex items-center gap-1 text-[11px] uppercase tracking-wider text-slate-400">
-                <HeartPulse className="h-3.5 w-3.5 text-rose-400" /> Heart Rate
+                <HeartPulse
+                  className={`h-3.5 w-3.5 text-rose-400 transition-transform ${
+                    heartFlash ? 'scale-125' : ''
+                  }`}
+                />{' '}
+                Heart Rate
               </span>
               <div className="mt-1.5 flex items-baseline gap-1">
                 <span className="text-3xl font-bold text-white tabular-nums">
@@ -555,9 +649,9 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
               <div className="mt-1.5 flex items-baseline gap-1">
                 <span
                   className={`text-3xl font-bold tabular-nums ${
-                    estimate.signalQualityPct >= 55
+                    estimate.signalQualityPct >= 62
                       ? 'text-emerald-400'
-                      : estimate.signalQualityPct >= 35
+                      : estimate.signalQualityPct >= 48
                       ? 'text-amber-300'
                       : 'text-slate-400'
                   }`}
