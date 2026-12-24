@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AudioLines,
   CheckCircle2,
   Download,
   HeartPulse,
@@ -12,11 +13,16 @@ import {
   VolumeX,
   Wind,
 } from 'lucide-react';
+import { STRINGS, type Lang } from '../lib/i18n';
 import { RespiraScgEngine, type ScgEstimate } from '../lib/scgEngine';
+import { speakInstruction, stopSpeaking } from '../lib/voice';
 import type { VitalsReading } from '../types';
 
 interface ScgScanViewProps {
   vitals: VitalsReading[];
+  lang: Lang;
+  voiceEnabled: boolean;
+  onToggleVoice: () => void;
   onSaveReading: (reading: VitalsReading) => void;
 }
 
@@ -48,7 +54,14 @@ function playCueBeep(freq = 660, durationSec = 0.14): void {
   }
 }
 
-export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
+export function ScgScanView({
+  vitals,
+  lang,
+  voiceEnabled,
+  onToggleVoice,
+  onSaveReading,
+}: ScgScanViewProps) {
+  const t = STRINGS[lang].scg;
   const cardiacCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const envelopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const ensembleCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -60,6 +73,9 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const lastBeepedBeatSecRef = useRef<number | null>(null);
   const beatSoundEnabledRef = useRef<boolean>(true);
+  const voiceEnabledRef = useRef<boolean>(voiceEnabled);
+  const langRef = useRef<Lang>(lang);
+  const tRef = useRef(t);
   const noSensorTimerRef = useRef<number | null>(null);
   const computeTimerRef = useRef<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
@@ -79,6 +95,9 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
   const targetSecRef = useRef<number>(targetSec);
   targetSecRef.current = targetSec;
   beatSoundEnabledRef.current = beatSoundOn;
+  voiceEnabledRef.current = voiceEnabled;
+  langRef.current = lang;
+  tRef.current = t;
 
   const ensureAudioContext = (): AudioContext | null => {
     try {
@@ -226,11 +245,21 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
 
   const stopScan = (markComplete = false) => {
     cleanupTimersAndListener();
+    if (!markComplete) {
+      stopSpeaking();
+    }
     setPhase(markComplete ? 'complete' : 'idle');
   };
 
   useEffect(() => {
+    if (!voiceEnabled) {
+      stopSpeaking();
+    }
+  }, [voiceEnabled]);
+
+  useEffect(() => {
     return () => {
+      stopSpeaking();
       cleanupTimersAndListener();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         void audioCtxRef.current.close().catch(() => {});
@@ -247,6 +276,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
     setPhase('scanning');
     void requestWakeLock();
     playCueBeep(740, 0.12);
+    speakInstruction(tRef.current.voiceStarted, langRef.current, voiceEnabledRef.current);
     try {
       navigator.vibrate?.(80);
     } catch {
@@ -307,6 +337,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       const elapsedWall = (performance.now() - startMsRef.current) / 1000;
       if (elapsedWall >= targetSecRef.current) {
         playCueBeep(880, 0.18);
+        speakInstruction(tRef.current.voiceComplete, langRef.current, voiceEnabledRef.current);
         try {
           navigator.vibrate?.([100, 70, 140]);
         } catch {
@@ -349,6 +380,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
     setCountdown(3);
     setPhase('countdown');
     playCueBeep(520, 0.09);
+    speakInstruction(tRef.current.voiceCountdown, langRef.current, voiceEnabledRef.current);
 
     let left = 3;
     countdownTimerRef.current = window.setInterval(() => {
@@ -440,13 +472,25 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight">
-            SCG + GCG Cardio-Wave Scan
+            {t.title}
           </h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Chest-placed accelerometer + gyroscope measures heartbeats, HRV cycles & breathing — zero camera
+            {t.subtitle}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start">
+          <button
+            type="button"
+            onClick={onToggleVoice}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold cursor-pointer transition ${
+              voiceEnabled
+                ? 'bg-indigo-500/15 border-indigo-500/35 text-indigo-200 hover:bg-indigo-500/25'
+                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <AudioLines className="h-3.5 w-3.5" />
+            {voiceEnabled ? t.voiceOn : t.voiceOff}
+          </button>
           <button
             type="button"
             onClick={() => setBeatSoundOn((v) => !v)}
@@ -527,7 +571,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
           {phase === 'countdown' && (
             <div className="py-7 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-center">
               <p className="text-xs uppercase tracking-widest text-cyan-300 font-semibold">
-                Lie flat & place phone on your sternum
+                {t.placePrompt}
               </p>
               <p className="text-6xl font-bold text-white tabular-nums mt-1">{countdown}</p>
             </div>

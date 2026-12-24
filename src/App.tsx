@@ -16,7 +16,9 @@ import {
   fetchLiveAirQualityByCoords,
   getCurrentCoordinates,
 } from './lib/aqi';
+import { loadLang, saveLang, type Lang } from './lib/i18n';
 import { clearAllLocalData, loadState, saveState, type RespiraState } from './lib/storage';
+import { loadVoiceEnabled, saveVoiceEnabled } from './lib/voice';
 import type {
   AirQualityForecast,
   CheckInEntry,
@@ -36,10 +38,31 @@ export default function App() {
   const [aqiError, setAqiError] = useState<string | null>(null);
   const [forecast, setForecast] = useState<AirQualityForecast | null>(null);
   const [isTrackingLive, setIsTrackingLive] = useState(false);
+  const [lang, setLang] = useState<Lang>(() => loadLang());
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => loadVoiceEnabled());
 
   useEffect(() => {
     saveState(state);
   }, [state]);
+
+  useEffect(() => {
+    saveLang(lang);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = lang;
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    saveVoiceEnabled(voiceEnabled);
+  }, [voiceEnabled]);
+
+  const handleToggleLang = useCallback(() => {
+    setLang((prev) => (prev === 'en' ? 'hi' : 'en'));
+  }, []);
+
+  const handleToggleVoice = useCallback(() => {
+    setVoiceEnabled((prev) => !prev);
+  }, []);
 
   const alerts = useMemo(
     () =>
@@ -213,6 +236,8 @@ export default function App() {
         onSelect={setActiveTab}
         alertCount={alerts.length}
         isTrackingLive={isTrackingLive}
+        lang={lang}
+        onToggleLang={handleToggleLang}
       />
 
       <main className="lg:pl-64 pb-24 lg:pb-10">
@@ -230,6 +255,7 @@ export default function App() {
                 forecast={forecast}
                 isFetchingAqi={isFetchingAqi}
                 aqiError={aqiError}
+                lang={lang}
                 onRefreshAqi={handleRefreshAqi}
                 onUseLiveLocation={handleUseLiveLocation}
                 onNavigate={setActiveTab}
@@ -262,6 +288,9 @@ export default function App() {
           {activeTab === 'vitals' && (
             <ScgScanView
               vitals={state.vitals}
+              lang={lang}
+              voiceEnabled={voiceEnabled}
+              onToggleVoice={handleToggleVoice}
               onSaveReading={handleSaveVitals}
             />
           )}
@@ -297,6 +326,9 @@ export default function App() {
                   inhalerLogs={state.inhalerLogs}
                   peakFlows={state.peakFlows}
                   personalBestPefLpm={state.profile.personalBestPefLpm ?? 450}
+                  lang={lang}
+                  voiceEnabled={voiceEnabled}
+                  onToggleVoice={handleToggleVoice}
                   onAddLog={handleAddInhalerLog}
                   onRemoveLog={handleRemoveInhalerLog}
                   onAddPeakFlow={handleAddPeakFlow}

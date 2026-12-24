@@ -23,6 +23,7 @@ import {
   startOfLocalDay,
 } from '../lib/analytics';
 import { describeAqi } from '../lib/aqi';
+import { STRINGS, type Lang } from '../lib/i18n';
 import type {
   AirQualityForecast,
   CheckInEntry,
@@ -46,6 +47,7 @@ interface SummaryViewProps {
   forecast: AirQualityForecast | null;
   isFetchingAqi: boolean;
   aqiError: string | null;
+  lang: Lang;
   onRefreshAqi: (city: string) => void;
   onUseLiveLocation: () => void;
   onNavigate: (tab: NavTab) => void;
@@ -63,16 +65,19 @@ export function SummaryView({
   forecast,
   isFetchingAqi,
   aqiError,
+  lang,
   onRefreshAqi,
   onUseLiveLocation,
   onNavigate,
   onClearData,
 }: SummaryViewProps) {
+  const t = STRINGS[lang];
   const { todayCount, weekAvgPerDay, monthAvgPerDay } = getCalendarAverages(events);
   const reports = buildPeriodReports(events, profile);
   const flareRisk = computeFlareRisk(events, airQuality, checkIns, profile, new Date(), vitals, inhalerLogs);
   const alerts = detectRedFlags(events, airQuality, checkIns, profile, new Date(), vitals, inhalerLogs);
   const actionPlan = computeActionPlanStatus(flareRisk, checkIns, inhalerLogs, peakFlows, profile);
+  const zoneText = t.zones[actionPlan.zone];
 
   const todayStart = startOfLocalDay().getTime();
   const todayBouts = clusterIntoBouts(
@@ -108,7 +113,7 @@ export function SummaryView({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Good to see you, {profile.name.split(' ')[0]}
+            {t.greeting}, {profile.name.split(' ')[0]}
           </h2>
           <p className="mt-1 text-sm text-slate-400">
             {profile.condition} · Sleep window {profile.sleepStartHour}:00–0{profile.sleepEndHour}:00
@@ -120,14 +125,14 @@ export function SummaryView({
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold shadow-lg shadow-cyan-500/25 hover:brightness-110 transition cursor-pointer"
           >
             <Mic className="h-4 w-4" />
-            Start Live Tracking
+            {t.startLiveTracking}
           </button>
           <button
             onClick={onClearData}
             title="Clear all locally stored readings"
             className="px-3 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-300 text-xs font-medium hover:bg-slate-700/80 transition cursor-pointer"
           >
-            Clear Data
+            {t.clearData}
           </button>
         </div>
       </div>
@@ -155,7 +160,7 @@ export function SummaryView({
             />
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-bold text-white">{actionPlan.label}</span>
+                <span className="text-sm font-bold text-white">{zoneText.label}</span>
                 {actionPlan.actScore !== null && (
                   <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-900/70 border border-slate-700 text-slate-200">
                     ACT: {actionPlan.actScore}/25 · {actionPlan.actLabel}
@@ -167,7 +172,7 @@ export function SummaryView({
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-300 mt-0.5">{actionPlan.headline}</p>
+              <p className="text-xs text-slate-300 mt-0.5">{zoneText.headline}</p>
             </div>
           </div>
 
@@ -177,12 +182,12 @@ export function SummaryView({
               className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold transition"
             >
               <Phone className="h-3.5 w-3.5" />
-              Call Emergency Contact
+              {t.callEmergency}
             </a>
           )}
         </div>
         <ul className="grid sm:grid-cols-2 gap-1.5 pt-1 text-xs text-slate-300">
-          {actionPlan.steps.map((step, i) => (
+          {zoneText.steps.map((step, i) => (
             <li key={i} className="flex items-start gap-2">
               <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-current opacity-60 shrink-0" />
               {step}
@@ -267,7 +272,7 @@ export function SummaryView({
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 hover:border-slate-700 transition">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-              Today’s Coughs
+              {t.cards.todayCoughs}
             </span>
             <span
               className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full ${
@@ -297,7 +302,7 @@ export function SummaryView({
         {/* 7-Day & 30-Day Averages */}
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 hover:border-slate-700 transition">
           <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-            7-Day Avg / Day
+            {t.cards.weekAvg}
           </span>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="text-4xl font-bold text-white tabular-nums">{weekAvgPerDay}</span>
@@ -313,7 +318,7 @@ export function SummaryView({
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 hover:border-slate-700 transition">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-              Nocturnal Share
+              {t.cards.nocturnalShare}
             </span>
             <Moon className="h-4 w-4 text-indigo-400" />
           </div>
@@ -332,7 +337,7 @@ export function SummaryView({
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 hover:border-slate-700 transition">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-              Longest Lull Today
+              {t.cards.longestLull}
             </span>
             <Clock className="h-4 w-4 text-emerald-400" />
           </div>
@@ -352,7 +357,7 @@ export function SummaryView({
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 hover:border-slate-700 transition">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-              Live Air Quality
+              {t.cards.liveAqi}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -406,7 +411,7 @@ export function SummaryView({
         <div className="lg:col-span-3 p-6 rounded-2xl bg-slate-900/75 border border-slate-800">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h3 className="text-base font-semibold text-white">Flare-Up Early Warning Score</h3>
+              <h3 className="text-base font-semibold text-white">{t.cards.flareRisk}</h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Blends 3-day bout acceleration, nocturnal ratio, PM2.5, and symptom burden
               </p>

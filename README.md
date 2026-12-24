@@ -27,7 +27,8 @@ Built as a cross-platform web app so patients and judges can run it directly in 
 - **1-Page Printable Doctor Brief (SOAP-style) + HL7 FHIR R4 Export:** Clean PDF-ready clinical summary (`window.print()`), 30-day CSV export, and one-click interoperable **HL7 FHIR R4 JSON Bundle** (`Patient`, LOINC-coded `Observation`s, `MedicationStatement`s, and `QuestionnaireResponse`).
 - **Clinical Asthma Action Plan (`Green / Yellow / Red` Zones) & `ACT` Score:** Maps flare risk, peak expiratory flow (`PEF` L/min vs. personal best), check-in burden, and rescue-inhaler frequency into clear step-by-step zone actions with a 1-tap emergency contact call button.
 - **48-Hour Predictive Pollution Forecast:** Uses Open-Meteo's free 48h hourly forecast to warn proactively before PM2.5 spikes hit.
-- **Guided Inhaler Technique Coach & Adherence Streak:** Timed 5-step MDI/spacer guide alongside rescue overuse alerts (`> 2/week`), controller streak counter, and Peak Flow (`PEF`) logging.
+- **Guided Inhaler Technique Coach & Adherence Streak:** Timed 5-step MDI/spacer guide with built-in **voice-guided audio cues** (`SpeechSynthesis`, EN/HI) alongside rescue overuse alerts (`> 2/week`), controller streak counter, and Peak Flow (`PEF`) logging.
+- **Bilingual UI (English ↔ Hindi):** One-tap `EN | हिं` toggle for navigation, Action Plan zones, Summary cards, Inhaler Technique Coach, and SCG chest scan voice instructions.
 
 ---
 
@@ -35,8 +36,8 @@ Built as a cross-platform web app so patients and judges can run it directly in 
 
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4
 - **Charts & Icons:** Recharts, Lucide React
-- **Audio & Storage:** Web Audio API (`AnalyserNode` FFT), `localStorage`
-- **Environmental Data:** Open-Meteo Air Quality & Forecast APIs
+- **On-Device ML & Sensors:** MediaPipe YAMNet (`@mediapipe/tasks-audio`), `DeviceMotionEvent` SCG + GCG, Web Audio API, `SpeechSynthesis`, `localStorage`
+- **Environmental Data:** Open-Meteo Air Quality, Historical & 48h Forecast APIs
 
 ---
 

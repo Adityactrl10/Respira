@@ -8,6 +8,8 @@ import {
   Play,
   Square,
   Trash2,
+  Volume2,
+  VolumeX,
   Wind,
 } from 'lucide-react';
 import {
@@ -15,12 +17,17 @@ import {
   getControllerStreakDays,
   getWeeklyDoseCounts,
 } from '../lib/analytics';
+import { STRINGS, type Lang } from '../lib/i18n';
+import { speakInstruction, stopSpeaking } from '../lib/voice';
 import type { InhalerLog, MedicationDoseType, PeakFlowReading } from '../types';
 
 interface InhalerLogViewProps {
   inhalerLogs: InhalerLog[];
   peakFlows: PeakFlowReading[];
   personalBestPefLpm: number;
+  lang: Lang;
+  voiceEnabled: boolean;
+  onToggleVoice: () => void;
   onAddLog: (log: InhalerLog) => void;
   onRemoveLog: (id: string) => void;
   onAddPeakFlow: (reading: PeakFlowReading) => void;
@@ -40,23 +47,21 @@ const DOSE_TYPE_META: Record<MedicationDoseType, { label: string; color: string;
   },
 };
 
-const TECHNIQUE_STEPS = [
-  { label: 'Shake inhaler firmly', seconds: 5, detail: 'Hold upright and shake 4–5 times.' },
-  { label: 'Exhale gently & fully', seconds: 4, detail: 'Breathe out away from the mouthpiece.' },
-  { label: 'Press & inhale slowly', seconds: 4, detail: 'Seal lips and take one slow, deep breath.' },
-  { label: 'Hold your breath', seconds: 10, detail: 'Keep medicine deep in your airways.' },
-  { label: 'Rest before puff #2', seconds: 60, detail: 'Wait 1 minute if a second puff is prescribed.' },
-];
-
 export function InhalerLogView({
   inhalerLogs,
   peakFlows,
   personalBestPefLpm,
+  lang,
+  voiceEnabled,
+  onToggleVoice,
   onAddLog,
   onRemoveLog,
   onAddPeakFlow,
   onRemovePeakFlow,
 }: InhalerLogViewProps) {
+  const t = STRINGS[lang].inhaler;
+  const steps = t.steps;
+
   const [doseType, setDoseType] = useState<MedicationDoseType>('rescue');
   const [puffs, setPuffs] = useState(2);
   const [notes, setNotes] = useState('');
@@ -69,12 +74,33 @@ export function InhalerLogView({
   // Guided inhaler technique coach
   const [coachActive, setCoachActive] = useState(false);
   const [coachStepIdx, setCoachStepIdx] = useState(0);
-  const [coachRemaining, setCoachRemaining] = useState(TECHNIQUE_STEPS[0].seconds);
+  const [coachRemaining, setCoachRemaining] = useState(steps[0].seconds);
   const coachTimerRef = useRef<number | null>(null);
+  const stepIdxRef = useRef(0);
+  const remainingRef = useRef(steps[0].seconds);
+  const stepsRef = useRef(steps);
+  stepsRef.current = steps;
 
   const { overused, rescueCount } = detectRescueOveruse(inhalerLogs);
   const { controllerCount } = getWeeklyDoseCounts(inhalerLogs);
   const streakDays = getControllerStreakDays(inhalerLogs);
+
+  // Speak step instructions cleanly when active step changes or voice is toggled
+  useEffect(() => {
+    if (!coachActive) return;
+    if (voiceEnabled) {
+      speakInstruction(stepsRef.current[coachStepIdx].spoken, lang, true);
+    } else {
+      stopSpeaking();
+    }
+  }, [coachActive, coachStepIdx, lang, voiceEnabled]);
+
+  // Stop any queued speech on unmount
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
 
   useEffect(() => {
     if (!coachActive) {
@@ -86,19 +112,24 @@ export function InhalerLogView({
     }
 
     coachTimerRef.current = window.setInterval(() => {
-      setCoachRemaining((prev) => {
-        if (prev > 1) return prev - 1;
-        setCoachStepIdx((idx) => {
-          const nextIdx = idx + 1;
-          if (nextIdx >= TECHNIQUE_STEPS.length) {
-            setCoachActive(false);
-            return 0;
-          }
-          setCoachRemaining(TECHNIQUE_STEPS[nextIdx].seconds);
-          return nextIdx;
-        });
-        return 0;
-      });
+      if (remainingRef.current > 1) {
+        remainingRef.current -= 1;
+        setCoachRemaining(remainingRef.current);
+        return;
+      }
+      const nextIdx = stepIdxRef.current + 1;
+      if (nextIdx >= stepsRef.current.length) {
+        stepIdxRef.current = 0;
+        remainingRef.current = stepsRef.current[0].seconds;
+        setCoachActive(false);
+        setCoachStepIdx(0);
+        setCoachRemaining(stepsRef.current[0].seconds);
+        return;
+      }
+      stepIdxRef.current = nextIdx;
+      remainingRef.current = stepsRef.current[nextIdx].seconds;
+      setCoachStepIdx(nextIdx);
+      setCoachRemaining(remainingRef.current);
     }, 1000);
 
     return () => {
@@ -111,12 +142,17 @@ export function InhalerLogView({
 
   const toggleCoach = () => {
     if (coachActive) {
+      stopSpeaking();
+      stepIdxRef.current = 0;
+      remainingRef.current = steps[0].seconds;
       setCoachActive(false);
       setCoachStepIdx(0);
-      setCoachRemaining(TECHNIQUE_STEPS[0].seconds);
+      setCoachRemaining(steps[0].seconds);
     } else {
+      stepIdxRef.current = 0;
+      remainingRef.current = steps[0].seconds;
       setCoachStepIdx(0);
-      setCoachRemaining(TECHNIQUE_STEPS[0].seconds);
+      setCoachRemaining(steps[0].seconds);
       setCoachActive(true);
     }
   };
@@ -161,7 +197,7 @@ export function InhalerLogView({
     return new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   };
 
-  const currentStep = TECHNIQUE_STEPS[coachStepIdx];
+  const currentStep = steps[coachStepIdx] ?? steps[0];
   const pefZone = (value: number) => {
     const pct = Math.round((value / Math.max(1, personalBestPefLpm)) * 100);
     if (pct >= 80) return { pct, label: 'Green', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
@@ -174,10 +210,10 @@ export function InhalerLogView({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight">
-            Inhaler, Technique &amp; Peak Flow
+            {t.title}
           </h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Track rescue/controller doses, follow guided spacer timing, and log Peak Flow (PEF) zones.
+            {t.subtitle}
           </p>
         </div>
         {streakDays > 0 && (
@@ -214,19 +250,31 @@ export function InhalerLogView({
       <div className="p-5 rounded-2xl bg-gradient-to-r from-cyan-500/10 to-indigo-500/10 border border-cyan-500/25 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-white">Guided Inhaler Technique Coach</h3>
+            <h3 className="text-sm font-semibold text-white">{t.coachTitle}</h3>
             <p className="text-xs text-slate-300 mt-0.5">
               {coachActive
-                ? `Step ${coachStepIdx + 1}/${TECHNIQUE_STEPS.length}: ${currentStep.label} — ${currentStep.detail}`
-                : 'Most patients miss up to 50% of medication due to rushing puffs. Follow the timed 5-step guide.'}
+                ? `${coachStepIdx + 1}/${steps.length}: ${currentStep.label} — ${currentStep.detail}`
+                : t.coachIdle}
             </p>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {coachActive && (
-              <span className="text-2xl font-bold font-mono text-cyan-300 tabular-nums">
+              <span className="text-2xl font-bold font-mono text-cyan-300 tabular-nums mr-1">
                 {coachRemaining}s
               </span>
             )}
+            <button
+              type="button"
+              onClick={onToggleVoice}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                voiceEnabled
+                  ? 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200 hover:bg-indigo-500/30'
+                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {voiceEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              {voiceEnabled ? t.voiceOn : t.voiceOff}
+            </button>
             <button
               type="button"
               onClick={toggleCoach}
@@ -237,14 +285,14 @@ export function InhalerLogView({
               }`}
             >
               {coachActive ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              {coachActive ? 'Stop Coach' : 'Start Guide'}
+              {coachActive ? t.stopGuide : t.startGuide}
             </button>
           </div>
         </div>
         <div className="grid grid-cols-5 gap-1.5">
-          {TECHNIQUE_STEPS.map((st, idx) => (
+          {steps.map((st, idx) => (
             <div
-              key={st.label}
+              key={idx}
               className={`h-1.5 rounded-full transition-colors ${
                 coachActive && idx < coachStepIdx
                   ? 'bg-emerald-400'
