@@ -17,6 +17,7 @@ import {
   getHourlySeriesToday,
 } from '../lib/analytics';
 import type { CoughEvent, DailyAirQuality, PatientProfile } from '../types';
+import { formatSleepWindow } from '../lib/seedData';
 
 interface TrendsViewProps {
   events: CoughEvent[];
@@ -51,14 +52,18 @@ export function TrendsView({
   const monthly = getDailySeries(events, aqiMap, 30, profile);
 
   const paired = monthly.filter((d) => d.pm25 !== null);
-  const correlation = computePearsonCorrelation(
-    paired.map((d) => d.pm25 as number),
-    paired.map((d) => d.bouts)
-  );
+  // Below 10 paired days a correlation is noise dressed as a finding. Do not show it.
+  const correlation =
+    paired.length >= 10
+      ? computePearsonCorrelation(
+          paired.map((d) => d.pm25 as number),
+          paired.map((d) => d.bouts)
+        )
+      : null;
 
   const corrLabel =
     correlation === null
-      ? 'Insufficient paired data'
+      ? `Insufficient paired data (${paired.length} of 10 days needed)`
       : correlation >= 0.6
       ? `Strong positive (r = ${correlation})`
       : correlation >= 0.3
@@ -115,6 +120,10 @@ export function TrendsView({
         </form>
       </div>
 
+      <p className="text-[11px] text-slate-500">
+        GPS is used only when you tap "Use Live Location". Your location is sent to Open-Meteo and BigDataCloud to get air quality. Audio never leaves your phone.
+      </p>
+
       {aqiError && (
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
           {aqiError}
@@ -129,7 +138,7 @@ export function TrendsView({
             Cough Bouts vs. PM2.5 Correlation: <span className="text-cyan-300">{corrLabel}</span>
           </p>
           <p className="text-xs text-slate-300 mt-0.5">
-            Computed across {paired.length} paired days. A positive r-value suggests higher fine particulate pollution coincides with more frequent cough bouts.
+            Computed across {paired.length} paired days (minimum 10). A positive r-value suggests higher fine particulate pollution coincides with more frequent cough bouts. This is a coincidence check, not proof of cause.
           </p>
         </div>
       </div>
@@ -227,7 +236,7 @@ export function TrendsView({
             Past 7 Days (Daytime vs. Nighttime)
           </h3>
           <p className="text-xs text-slate-400 mb-4">
-            Night window: {profile.sleepStartHour}:00–0{profile.sleepEndHour}:00
+            Night window: {formatSleepWindow(profile)}
           </p>
           <div className="h-60 w-full">
             <ResponsiveContainer width="100%" height="100%">

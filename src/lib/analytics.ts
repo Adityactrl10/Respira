@@ -12,6 +12,37 @@ import type {
 
 export const BOUT_GAP_MS = 8_000;
 
+/** Stale-data limits (P0): old readings must not drive today's score or alerts. */
+export const VITALS_MAX_AGE_MS = 3 * 86_400_000;
+export const CHECKIN_MAX_AGE_MS = 14 * 86_400_000;
+
+export function latestAirQuality(airQualityHistory: DailyAirQuality[]): DailyAirQuality | undefined {
+  return [...airQualityHistory].sort((a, b) => a.dateKey.localeCompare(b.dateKey)).at(-1);
+}
+
+/** AQI is only "live" when it is dated today (local date). */
+export function freshAirQuality(
+  airQualityHistory: DailyAirQuality[],
+  now = new Date()
+): DailyAirQuality | undefined {
+  const latest = latestAirQuality(airQualityHistory);
+  return latest && latest.dateKey === toLocalDateKey(now) ? latest : undefined;
+}
+
+export function freshCheckIn(checkIns: CheckInEntry[], now = new Date()): CheckInEntry | undefined {
+  const latest = [...checkIns].sort((a, b) => b.timestamp - a.timestamp)[0];
+  return latest && now.getTime() - latest.timestamp <= CHECKIN_MAX_AGE_MS && latest.timestamp <= now.getTime()
+    ? latest
+    : undefined;
+}
+
+export function freshVitals(vitals: VitalsReading[], now = new Date()): VitalsReading | undefined {
+  const latest = [...vitals].sort((a, b) => b.timestamp - a.timestamp)[0];
+  return latest && now.getTime() - latest.timestamp <= VITALS_MAX_AGE_MS && latest.timestamp <= now.getTime()
+    ? latest
+    : undefined;
+}
+
 export function toLocalDateKey(date: Date | number): string {
   const d = typeof date === 'number' ? new Date(date) : date;
   const y = d.getFullYear();
@@ -376,6 +407,7 @@ export function computeFlareRisk(
     return {
       score: 0,
       level: 'Low',
+      hasEnoughData: false,
       reasons: ['No real cough readings, vitals scans, or check-ins recorded yet. Start tracking to build your baseline.'],
     };
   }
@@ -393,8 +425,8 @@ export function computeFlareRisk(
   const recentNight = recent3.reduce((s, d) => s + d.nighttimeCoughs, 0);
   const nightShare = recentCoughs > 0 ? recentNight / recentCoughs : 0;
 
-  const latestAqi = airQualityHistory[airQualityHistory.length - 1];
-  const latestCheckIn = [...checkIns].sort((a, b) => b.timestamp - a.timestamp)[0];
+  const latestAqi = freshAirQuality(airQualityHistory, now);
+  const latestCheckIn = freshCheckIn(checkIns, now);
 
   let score = 15;
   const reasons: string[] = [];
@@ -433,7 +465,7 @@ export function computeFlareRisk(
     reasons.push('Latest check-in notes daily task interference.');
   }
 
-  const latestVitals = [...vitals].sort((a, b) => b.timestamp - a.timestamp)[0];
+  const latestVitals = freshVitals(vitals, now);
   if (latestVitals && latestVitals.signalQualityPct >= 25) {
     if (latestVitals.breathingRateRpm >= 22) {
       score += 16;
@@ -449,7 +481,7 @@ export function computeFlareRisk(
   const level: FlareRiskSummary['level'] =
     score >= 75 ? 'High' : score >= 50 ? 'Elevated' : score >= 30 ? 'Moderate' : 'Low';
 
-  return { score, level, reasons };
+  return { score, level, reasons, hasEnoughData: true };
 }
 
 export function detectRedFlags(
@@ -494,7 +526,7 @@ export function detectRedFlags(
     }
   }
 
-  const latestAqi = airQualityHistory[airQualityHistory.length - 1];
+  const latestAqi = freshAirQuality(airQualityHistory, now);
   if (latestAqi && latestAqi.usAqi >= 100) {
     alerts.push({
       id: 'aqi-trigger',
@@ -505,7 +537,7 @@ export function detectRedFlags(
     });
   }
 
-  const latestCheckIn = [...checkIns].sort((a, b) => b.timestamp - a.timestamp)[0];
+  const latestCheckIn = freshCheckIn(checkIns, now);
   if (latestCheckIn && latestCheckIn.sleepDisruptionScore <= 2 && !latestCheckIn.tookMedication) {
     alerts.push({
       id: 'med-adherence',
@@ -516,7 +548,7 @@ export function detectRedFlags(
     });
   }
 
-  const latestVitals = [...vitals].sort((a, b) => b.timestamp - a.timestamp)[0];
+  const latestVitals = freshVitals(vitals, now);
   if (latestVitals && latestVitals.signalQualityPct >= 25 && latestVitals.breathingRateRpm >= 22) {
     alerts.push({
       id: 'elevated-rr',

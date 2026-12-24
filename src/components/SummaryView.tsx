@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -15,8 +16,11 @@ import {
   computeFlareRisk,
   detectRedFlags,
   getCalendarAverages,
+  latestAirQuality,
   startOfLocalDay,
+  toLocalDateKey,
 } from '../lib/analytics';
+import { formatSleepWindow, hasProfile } from '../lib/seedData';
 import { describeAqi } from '../lib/aqi';
 import type {
   CheckInEntry,
@@ -39,6 +43,7 @@ interface SummaryViewProps {
   onUseLiveLocation: () => void;
   onNavigate: (tab: NavTab) => void;
   onClearData: () => void;
+  onDeleteBout: (startTime: number, endTime: number) => void;
 }
 
 export function SummaryView({
@@ -53,7 +58,9 @@ export function SummaryView({
   onUseLiveLocation,
   onNavigate,
   onClearData,
+  onDeleteBout,
 }: SummaryViewProps) {
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
   const { todayCount, weekAvgPerDay, monthAvgPerDay } = getCalendarAverages(events);
   const reports = buildPeriodReports(events, profile);
   const flareRisk = computeFlareRisk(events, airQuality, checkIns, profile, new Date(), vitals);
@@ -66,7 +73,8 @@ export function SummaryView({
     profile.sleepEndHour
   );
 
-  const latestAqi = airQuality[airQuality.length - 1];
+  const latestAqi = latestAirQuality(airQuality);
+  const aqiIsLive = !!latestAqi && latestAqi.dateKey === toLocalDateKey(new Date());
   const aqiMeta = latestAqi ? describeAqi(latestAqi.usAqi) : null;
 
   const riskColor =
@@ -80,16 +88,38 @@ export function SummaryView({
 
   const dailyDelta = reports.daily.percentageChange;
 
+  const exportBackup = () => {
+    const backup = {
+      exportedAt: new Date().toISOString(),
+      profile,
+      events,
+      checkIns,
+      airQuality,
+      vitals,
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'respira-backup.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Good to see you, {profile.name.split(' ')[0]}
+            {hasProfile(profile) ? `Good to see you, ${profile.name.split(' ')[0]}` : 'Welcome to Respira'}
           </h2>
           <p className="mt-1 text-sm text-slate-400">
-            {profile.condition} · Sleep window {profile.sleepStartHour}:00–0{profile.sleepEndHour}:00
+            {hasProfile(profile) ? (
+              <>{profile.condition || 'Respiratory monitoring'} · Sleep window {formatSleepWindow(profile)}</>
+            ) : (
+              <>Profile not set yet. <button onClick={() => onNavigate('profile')} className="text-cyan-300 underline cursor-pointer">Add your profile</button> so the Doctor Brief shows your name.</>
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2.5">
@@ -101,7 +131,7 @@ export function SummaryView({
             Start Live Tracking
           </button>
           <button
-            onClick={onClearData}
+            onClick={() => setShowClearConfirm(true)}
             title="Clear all locally stored readings"
             className="px-3 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-300 text-xs font-medium hover:bg-slate-700/80 transition cursor-pointer"
           >
@@ -109,6 +139,35 @@ export function SummaryView({
           </button>
         </div>
       </div>
+
+      {showClearConfirm && (
+        <div className="p-5 rounded-2xl bg-rose-500/10 border border-rose-500/40 space-y-3" role="alertdialog" aria-label="Confirm delete all data">
+          <p className="text-sm font-semibold text-white">Delete all readings? This cannot be undone.</p>
+          <p className="text-xs text-slate-300">
+            All cough events, check-ins, air-quality history and vitals scans on this device will be deleted. Your profile is kept.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={exportBackup}
+              className="px-4 py-2 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 text-xs font-semibold hover:bg-slate-700 cursor-pointer"
+            >
+              Export backup first
+            </button>
+            <button
+              onClick={() => setShowClearConfirm(false)}
+              className="px-4 py-2 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 text-xs font-semibold hover:bg-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={() => { setShowClearConfirm(false); onClearData(); }}
+              className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-500 cursor-pointer"
+            >
+              Yes, delete all
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Red-Flag Alerts */}
       {alerts.length > 0 && (
@@ -217,7 +276,7 @@ export function SummaryView({
         <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 hover:border-slate-700 transition">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-              Live Air Quality
+              {aqiIsLive ? 'Live Air Quality' : 'Air Quality'}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -259,6 +318,15 @@ export function SummaryView({
               {latestAqi?.cityLabel || profile.city || 'Tap GPS for live location'}
             </span>
           </p>
+          {latestAqi && !aqiIsLive && (
+            <p className="mt-1.5 text-[11px] text-amber-300">Last updated: {latestAqi.dateKey}. Tap Refresh or GPS for today.</p>
+          )}
+          {latestAqi && aqiIsLive && (
+            <p className="mt-1.5 text-[11px] text-slate-500">Updated today ({latestAqi.dateKey})</p>
+          )}
+          <p className="mt-1.5 text-[11px] text-slate-500 leading-snug">
+            GPS is used only when you tap it. Your location is sent to Open-Meteo and BigDataCloud to get air quality. Audio never leaves your phone.
+          </p>
           {aqiError && (
             <p className="mt-1.5 text-[10px] text-amber-300 leading-snug">{aqiError}</p>
           )}
@@ -277,13 +345,19 @@ export function SummaryView({
               </p>
             </div>
             <div className="text-right">
-              <div className="text-3xl font-bold text-white tabular-nums">
-                {flareRisk.score}
-                <span className="text-base font-normal text-slate-500">/100</span>
-              </div>
-              <span className={`text-xs font-semibold ${riskColor.split(' ').pop()}`}>
-                {flareRisk.level} Risk
-              </span>
+              {flareRisk.hasEnoughData ? (
+                <>
+                  <div className="text-3xl font-bold text-white tabular-nums">
+                    {flareRisk.score}
+                    <span className="text-base font-normal text-slate-500">/100</span>
+                  </div>
+                  <span className={`text-xs font-semibold ${riskColor.split(' ').pop()}`}>
+                    {flareRisk.level} Risk
+                  </span>
+                </>
+              ) : (
+                <div className="text-base font-semibold text-slate-300">Not enough data yet</div>
+              )}
             </div>
           </div>
 
@@ -293,7 +367,7 @@ export function SummaryView({
                 .split(' ')
                 .slice(0, 2)
                 .join(' ')} transition-all duration-700`}
-              style={{ width: `${flareRisk.score}%` }}
+              style={{ width: `${flareRisk.hasEnoughData ? flareRisk.score : 0}%` }}
             />
           </div>
 
@@ -349,8 +423,17 @@ export function SummaryView({
                         })}
                       </p>
                     </div>
-                    <span className="text-xs font-mono text-cyan-300">
-                      {Math.round(bout.peakConfidence * 100)}% peak
+                    <span className="flex items-center gap-2">
+                      <span className="text-xs font-mono text-cyan-300">
+                        {Math.round(bout.peakConfidence * 100)}% peak
+                      </span>
+                      <button
+                        onClick={() => onDeleteBout(bout.startTime, bout.endTime)}
+                        title="Delete this bout (wrong detection)"
+                        className="text-[11px] px-2 py-1 rounded-lg bg-slate-900 border border-slate-600 text-slate-300 hover:text-rose-300 hover:border-rose-500/50 cursor-pointer"
+                      >
+                        Delete
+                      </button>
                     </span>
                   </div>
                 ))

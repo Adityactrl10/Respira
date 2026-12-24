@@ -6,6 +6,7 @@ import {
   HeartPulse,
   Mic,
   ShieldCheck,
+  UserRound,
   Wind,
 } from 'lucide-react';
 import type { NavTab } from '../types';
@@ -24,6 +25,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
   { id: 'checkin', label: 'Check-In', icon: ClipboardCheck },
   { id: 'trends', label: 'Trends & AQI', icon: BarChart3 },
   { id: 'report', label: 'Doctor Brief', icon: FileText },
+  { id: 'profile', label: 'Profile', icon: UserRound },
 ];
 
 export function Sidebar({ activeTab, onSelect, alertCount, isTrackingLive }: SidebarProps) {
@@ -77,7 +79,7 @@ export function Sidebar({ activeTab, onSelect, alertCount, isTrackingLive }: Sid
             On-Device Privacy
           </div>
           <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
-            Audio is analyzed locally in memory and immediately discarded. Zero raw audio ever leaves your browser.
+            Audio is analyzed on this device and discarded. Location is used only when you tap GPS, and is sent to Open-Meteo and BigDataCloud for air quality.
           </p>
         </div>
       </aside>
@@ -97,7 +99,7 @@ export function Sidebar({ activeTab, onSelect, alertCount, isTrackingLive }: Sid
       </header>
 
       {/* Mobile Bottom Nav */}
-      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-6 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 px-1 py-1.5">
+      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-7 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 px-1 py-1.5">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
           return (

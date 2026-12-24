@@ -6,6 +6,7 @@ import { Sidebar } from './components/Sidebar';
 import { SummaryView } from './components/SummaryView';
 import { TrendsView } from './components/TrendsView';
 import { ScgScanView } from './components/ScgScanView';
+import { ProfileView } from './components/ProfileView';
 import { detectRedFlags } from './lib/analytics';
 import {
   fetchLiveAirQuality,
@@ -13,7 +14,7 @@ import {
   getCurrentCoordinates,
 } from './lib/aqi';
 import { clearAllLocalData, loadState, saveState, type RespiraState } from './lib/storage';
-import type { CheckInEntry, CoughEvent, NavTab, VitalsReading } from './types';
+import type { CheckInEntry, CoughEvent, NavTab, PatientProfile, VitalsReading } from './types';
 
 export default function App() {
   const [state, setState] = useState<RespiraState>(() => loadState());
@@ -123,28 +124,30 @@ export default function App() {
     setState((prev) => clearAllLocalData(prev.profile));
   }, []);
 
-  // Automatically detect live GPS location and fetch real local air quality on startup
-  useEffect(() => {
-    void (async () => {
-      try {
-        setIsFetchingAqi(true);
-        const coords = await getCurrentCoordinates();
-        const live = await fetchLiveAirQualityByCoords(coords.lat, coords.lon);
-        if (live) {
-          upsertAqi(live);
-        }
-      } catch {
-        setAqiError('Allow browser Location access or type your city (e.g., Sehore or Bhopal) in Trends & AQI.');
-        if (state.profile.city.trim()) {
-          const fallback = await fetchLiveAirQuality(state.profile.city);
-          if (fallback) upsertAqi(fallback);
-        }
-      } finally {
-        setIsFetchingAqi(false);
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const handleSaveProfile = useCallback((profile: PatientProfile) => {
+    setState((prev) => ({ ...prev, profile }));
   }, []);
+
+  const handleDeleteEvent = useCallback((eventId: string) => {
+    setState((prev) => ({ ...prev, events: prev.events.filter((e) => e.id !== eventId) }));
+  }, []);
+
+  const handleDeleteBout = useCallback((startTime: number, endTime: number) => {
+    setState((prev) => ({
+      ...prev,
+      events: prev.events.filter((e) => e.timestamp < startTime || e.timestamp > endTime),
+    }));
+  }, []);
+
+  const handleDeleteCheckIn = useCallback((checkInId: string) => {
+    setState((prev) => ({ ...prev, checkIns: prev.checkIns.filter((c) => c.id !== checkInId) }));
+  }, []);
+
+  const handleDeleteVitals = useCallback((vitalsId: string) => {
+    setState((prev) => ({ ...prev, vitals: prev.vitals.filter((v) => v.id !== vitalsId) }));
+  }, []);
+
+  // Location is requested only when the user taps GPS or Refresh. No automatic GPS on startup.
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -170,12 +173,14 @@ export default function App() {
               onUseLiveLocation={handleUseLiveLocation}
               onNavigate={setActiveTab}
               onClearData={handleClearData}
+              onDeleteBout={handleDeleteBout}
             />
           )}
 
           {activeTab === 'tracker' && (
             <LiveTrackerView
               onRecordEvent={handleRecordEvent}
+              onDeleteEvent={handleDeleteEvent}
               onListeningChange={setIsTrackingLive}
             />
           )}
@@ -184,6 +189,7 @@ export default function App() {
             <ScgScanView
               vitals={state.vitals}
               onSaveReading={handleSaveVitals}
+              onDeleteReading={handleDeleteVitals}
             />
           )}
 
@@ -191,6 +197,7 @@ export default function App() {
             <CheckInView
               checkIns={state.checkIns}
               onAddCheckIn={handleAddCheckIn}
+              onDeleteCheckIn={handleDeleteCheckIn}
             />
           )}
 
@@ -205,6 +212,10 @@ export default function App() {
               onUseLiveLocation={handleUseLiveLocation}
               onCityChange={handleCityChange}
             />
+          )}
+
+          {activeTab === 'profile' && (
+            <ProfileView profile={state.profile} onSaveProfile={handleSaveProfile} />
           )}
 
           {activeTab === 'report' && (

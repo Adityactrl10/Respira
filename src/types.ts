@@ -108,6 +108,8 @@ export interface FlareRiskSummary {
   score: number; // 0-100
   level: 'Low' | 'Moderate' | 'Elevated' | 'High';
   reasons: string[];
+  /** False when there is no data at all — UI must show "Not enough data yet", not Low Risk. */
+  hasEnoughData: boolean;
 }
 
 export interface PeriodReport {
@@ -147,4 +149,4 @@ export interface VitalsReading {
   method: 'scg' | 'scg-gcg';
 }
 
-export type NavTab = 'summary' | 'tracker' | 'vitals' | 'checkin' | 'trends' | 'report';
+export type NavTab = 'summary' | 'tracker' | 'vitals' | 'checkin' | 'trends' | 'report' | 'profile';

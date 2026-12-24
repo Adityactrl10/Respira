@@ -18,6 +18,7 @@ import type { VitalsReading } from '../types';
 interface ScgScanViewProps {
   vitals: VitalsReading[];
   onSaveReading: (reading: VitalsReading) => void;
+  onDeleteReading: (vitalsId: string) => void;
 }
 
 interface DeviceMotionPermissionAPI {
@@ -48,7 +49,7 @@ function playCueBeep(freq = 660, durationSec = 0.14): void {
   }
 }
 
-export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
+export function ScgScanView({ vitals, onSaveReading, onDeleteReading }: ScgScanViewProps) {
   const cardiacCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const envelopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const ensembleCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -64,6 +65,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
   const computeTimerRef = useRef<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
   const listenerRef = useRef<((e: DeviceMotionEvent) => void) | null>(null);
+  const startingRef = useRef(false);
 
   const [targetSec, setTargetSec] = useState<30 | 60>(60);
   const [beatSoundOn, setBeatSoundOn] = useState(true);
@@ -318,6 +320,9 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
   };
 
   const handleStart = async () => {
+    // Double-taps (including during the permission prompt) must not stack countdowns/listeners.
+    if (startingRef.current || phase === 'countdown' || phase === 'scanning') return;
+    startingRef.current = true;
     setError(null);
     setSavedBanner(false);
 
@@ -325,6 +330,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
       setError(
         'DeviceMotion API is not supported on this browser. Open Respira on your phone (Android Chrome or iPhone Safari over HTTPS).'
       );
+      startingRef.current = false;
       return;
     }
 
@@ -334,10 +340,12 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
         const perm = await dm.requestPermission();
         if (perm !== 'granted') {
           setError('Motion & Orientation permission denied. Enable Motion access in Safari Settings.');
+          startingRef.current = false;
           return;
         }
       } catch {
         setError('Could not request motion sensor permission on this device.');
+        startingRef.current = false;
         return;
       }
     }
@@ -348,6 +356,7 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
 
     setCountdown(3);
     setPhase('countdown');
+    startingRef.current = false;
     playCueBeep(520, 0.09);
 
     let left = 3;
@@ -368,6 +377,8 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
 
   const handleSave = () => {
     if (estimate.heartRateBpm === null) return;
+    // Saving ends the scan: timers, motion listener and wake lock must not keep running.
+    cleanupTimersAndListener();
     onSaveReading({
       id: `scg-${Date.now()}`,
       timestamp: Date.now(),
@@ -771,7 +782,9 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
               className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-sm font-semibold hover:bg-emerald-500/30 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="h-4 w-4" />
-              Save Reading
+              {phase === 'scanning'
+                ? `Save Reading now (${Math.round(estimate.elapsedSec)}s of ${targetSec}s)`
+                : 'Save Reading'}
             </button>
           </div>
         </div>
@@ -812,8 +825,18 @@ export function ScgScanView({ vitals, onSaveReading }: ScgScanViewProps) {
                       minute: '2-digit',
                     })}
                   </span>
-                  <span className="text-[10px] font-mono text-emerald-300">
-                    SQI {v.signalQualityPct}%
+                  <span className="flex items-center gap-2">
+                    <span className="text-[10px] font-mono text-emerald-300">
+                      SQI {v.signalQualityPct}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteReading(v.id)}
+                      title="Delete this reading"
+                      className="text-[11px] px-2 py-1 rounded-lg bg-slate-900 border border-slate-600 text-slate-300 hover:text-rose-300 hover:border-rose-500/50 cursor-pointer"
+                    >
+                      Delete
+                    </button>
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">

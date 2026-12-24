@@ -5,6 +5,7 @@ import type { CheckInEntry, TriggerTag } from '../types';
 interface CheckInViewProps {
   checkIns: CheckInEntry[];
   onAddCheckIn: (entry: CheckInEntry) => void;
+  onDeleteCheckIn: (checkInId: string) => void;
 }
 
 const TRIGGERS: TriggerTag[] = [
@@ -24,12 +25,13 @@ const SCORE_LABELS = [
   { value: 5, label: 'None' },
 ];
 
-export function CheckInView({ checkIns, onAddCheckIn }: CheckInViewProps) {
-  const [frequencyScore, setFrequencyScore] = useState(3);
-  const [sleepDisruptionScore, setSleepDisruptionScore] = useState(3);
-  const [dailyTaskImpactScore, setDailyTaskImpactScore] = useState(4);
-  const [energyScore, setEnergyScore] = useState(3);
-  const [triggers, setTriggers] = useState<TriggerTag[]>(['Air pollution']);
+export function CheckInView({ checkIns, onAddCheckIn, onDeleteCheckIn }: CheckInViewProps) {
+  // Start empty: pre-filled answers would create fake medical data on an accidental save.
+  const [frequencyScore, setFrequencyScore] = useState<number | null>(null);
+  const [sleepDisruptionScore, setSleepDisruptionScore] = useState<number | null>(null);
+  const [dailyTaskImpactScore, setDailyTaskImpactScore] = useState<number | null>(null);
+  const [energyScore, setEnergyScore] = useState<number | null>(null);
+  const [triggers, setTriggers] = useState<TriggerTag[]>([]);
   const [tookMedication, setTookMedication] = useState(false);
   const [notes, setNotes] = useState('');
   const [savedBanner, setSavedBanner] = useState(false);
@@ -40,8 +42,15 @@ export function CheckInView({ checkIns, onAddCheckIn }: CheckInViewProps) {
     );
   };
 
+  const allAnswered =
+    frequencyScore !== null &&
+    sleepDisruptionScore !== null &&
+    dailyTaskImpactScore !== null &&
+    energyScore !== null;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!allAnswered) return;
     onAddCheckIn({
       id: `ci-${Date.now()}`,
       timestamp: Date.now(),
@@ -54,6 +63,12 @@ export function CheckInView({ checkIns, onAddCheckIn }: CheckInViewProps) {
       notes: notes.trim(),
     });
     setNotes('');
+    setFrequencyScore(null);
+    setSleepDisruptionScore(null);
+    setDailyTaskImpactScore(null);
+    setEnergyScore(null);
+    setTriggers([]);
+    setTookMedication(false);
     setSavedBanner(true);
     window.setTimeout(() => setSavedBanner(false), 3000);
   };
@@ -159,10 +174,11 @@ export function CheckInView({ checkIns, onAddCheckIn }: CheckInViewProps) {
 
           <button
             type="submit"
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold shadow-lg shadow-cyan-500/20 hover:brightness-110 transition cursor-pointer"
+            disabled={!allAnswered}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold shadow-lg shadow-cyan-500/20 hover:brightness-110 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <ClipboardCheck className="h-4 w-4" />
-            Save Check-In
+            {allAnswered ? 'Save Check-In' : 'Answer all 4 questions to save'}
           </button>
         </form>
 
@@ -185,14 +201,24 @@ export function CheckInView({ checkIns, onAddCheckIn }: CheckInViewProps) {
                       year: 'numeric',
                     })}
                   </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                      ci.tookMedication
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-slate-700/70 text-slate-400'
-                    }`}
-                  >
-                    {ci.tookMedication ? 'Meds Logged' : 'No Meds'}
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                        ci.tookMedication
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-700/70 text-slate-400'
+                      }`}
+                    >
+                      {ci.tookMedication ? 'Meds Logged' : 'No Meds'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCheckIn(ci.id)}
+                      title="Delete this check-in"
+                      className="text-[11px] px-2 py-1 rounded-lg bg-slate-900 border border-slate-600 text-slate-300 hover:text-rose-300 hover:border-rose-500/50 cursor-pointer"
+                    >
+                      Delete
+                    </button>
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300">
@@ -230,7 +256,7 @@ function ScoreSelector({
   reverseLabels = false,
 }: {
   title: string;
-  value: number;
+  value: number | null;
   onChange: (n: number) => void;
   reverseLabels?: boolean;
 }) {

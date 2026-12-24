@@ -6,6 +6,7 @@ import {
   detectRedFlags,
   getDailySeries,
 } from '../lib/analytics';
+import { formatSleepWindow, hasProfile } from '../lib/seedData';
 import type {
   CheckInEntry,
   CoughEvent,
@@ -32,10 +33,13 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile }: Re
   const aqiMap = new Map(airQuality.map((a) => [a.dateKey, a]));
   const monthly = getDailySeries(events, aqiMap, 30, profile);
   const paired = monthly.filter((d) => d.pm25 !== null);
-  const corr = computePearsonCorrelation(
-    paired.map((d) => d.pm25 as number),
-    paired.map((d) => d.bouts)
-  );
+  const corr =
+    paired.length >= 10
+      ? computePearsonCorrelation(
+          paired.map((d) => d.pm25 as number),
+          paired.map((d) => d.bouts)
+        )
+      : null;
 
   // Tally triggers across check-ins
   const triggerCounts = new Map<string, number>();
@@ -110,14 +114,18 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile }: Re
               <Wind className="h-5 w-5 stroke-[2.5]" />
               <span className="text-sm font-bold tracking-wider uppercase">Respira Clinical Brief</span>
             </div>
-            <h1 className="text-2xl font-bold mt-1 text-slate-900">{profile.name}</h1>
+            <h1 className="text-2xl font-bold mt-1 text-slate-900">
+              {hasProfile(profile) ? profile.name : 'Profile not set'}
+            </h1>
             <p className="text-xs text-slate-600 mt-0.5">
-              Age {profile.age} · Primary Focus: {profile.condition} · Location: {profile.city || 'Not set'}
+              {hasProfile(profile)
+                ? `${profile.age > 0 ? `Age ${profile.age} · ` : ''}Primary Focus: ${profile.condition || 'Not set'} · Location: ${profile.city || 'Not set'}`
+                : 'Add name and age on the Profile tab before sharing this brief.'}
             </p>
           </div>
           <div className="sm:text-right text-xs text-slate-600 space-y-0.5">
             <p className="font-semibold text-slate-900">Generated {generatedDate}</p>
-            <p>Sleep window: {profile.sleepStartHour}:00 – 0{profile.sleepEndHour}:00</p>
+            <p>Sleep window: {formatSleepWindow(profile)}</p>
             <p>Source: On-device audio screening (local only)</p>
           </div>
         </header>
@@ -201,16 +209,21 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile }: Re
             </h3>
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1.5">
               <p>
-                <strong>Flare-Up Risk Score:</strong> {flareRisk.score}/100 ({flareRisk.level})
+                <strong>Flare-Up Risk Score:</strong>{' '}
+                {flareRisk.hasEnoughData
+                  ? `${flareRisk.score}/100 (${flareRisk.level})`
+                  : 'Not enough data yet'}
               </p>
               <p>
                 <strong>PM2.5 ↔ Cough Bout Correlation:</strong>{' '}
-                {corr !== null ? `r = ${corr}` : 'Insufficient paired data'}
+                {corr !== null
+                  ? `r = ${corr} (${paired.length} paired days)`
+                  : `Insufficient paired data (${paired.length} of 10 days needed)`}
               </p>
               <p>
                 <strong>Latest SCG Chest Vitals:</strong>{' '}
                 {latestVitals
-                  ? `${latestVitals.heartRateBpm} BPM · ${
+                  ? `${new Date(latestVitals.timestamp).toLocaleDateString()} · ${latestVitals.heartRateBpm} BPM · ${
                       latestVitals.breathingRateRpm > 0
                         ? `${latestVitals.breathingRateRpm} breaths/min`
                         : 'RR n/a'

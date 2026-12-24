@@ -211,6 +211,8 @@ export class RespiraAudioEngine {
   };
 
   isRunning = false;
+  private starting = false;
+  private startToken = 0;
 
   setMicGain(gain: number): void {
     this.micGain = Math.max(1, Math.min(4, gain));
@@ -237,24 +239,43 @@ export class RespiraAudioEngine {
     }
   }
 
+  /**
+   * Returns true if listening actually started, false if the user cancelled
+   * during loading. Cancelling must never turn the microphone on afterwards.
+   */
   async start(
     onFrame: (waveform: Float32Array, classification: LiveClassification) => void,
     onStatus?: (status: AudioEngineStatus, note?: string) => void
-  ): Promise<void> {
-    if (this.isRunning) return;
+  ): Promise<boolean> {
+    if (this.isRunning || this.starting) return this.isRunning;
+    this.starting = true;
+    const token = ++this.startToken;
+    const cancelled = () => token !== this.startToken;
 
     onStatus?.('loading', 'Loading on-device YAMNet ML model (first load ~4 MB)…');
     const yamnetReady = await this.ensureYamnetLoaded();
+    if (cancelled()) return false;
 
     // Disable echoCancellation & noiseSuppression so sharp cough bursts are NOT filtered out by Windows/Chrome
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: true,
-        channelCount: 1,
-      },
-    });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    } catch (err) {
+      if (!cancelled()) this.starting = false;
+      throw err;
+    }
+    if (cancelled()) {
+      // User cancelled while the mic prompt was open: kill the stream at once.
+      for (const track of stream.getTracks()) track.stop();
+      return false;
+    }
 
     const AudioCtx =
       window.AudioContext ||
@@ -422,9 +443,14 @@ export class RespiraAudioEngine {
     };
 
     this.rafId = requestAnimationFrame(tick);
+    this.starting = false;
+    return true;
   }
 
   stop(): void {
+    // Invalidate any in-flight start() so a late model/mic resolution cannot turn the mic on.
+    this.startToken += 1;
+    this.starting = false;
     this.isRunning = false;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);

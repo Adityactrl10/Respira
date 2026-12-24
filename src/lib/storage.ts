@@ -1,5 +1,5 @@
 import type { CheckInEntry, CoughEvent, DailyAirQuality, PatientProfile, VitalsReading } from '../types';
-import { DEFAULT_PROFILE } from './seedData';
+import { DEFAULT_PROFILE, isLegacyFakeProfile } from './seedData';
 
 const STORAGE_KEYS = {
   events: 'respira.v3.events',
@@ -49,7 +49,10 @@ export function loadState(): RespiraState {
     checkIns: savedCheckIns ?? [],
     airQuality: savedAqi ?? [],
     vitals: savedVitals ?? [],
-    profile: savedProfile ?? DEFAULT_PROFILE,
+    profile:
+      !savedProfile || isLegacyFakeProfile(savedProfile)
+        ? { ...DEFAULT_PROFILE, city: savedProfile?.city ?? '' }
+        : savedProfile,
   };
   saveState(initial);
   return initial;

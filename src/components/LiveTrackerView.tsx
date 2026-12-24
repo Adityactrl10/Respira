@@ -20,6 +20,7 @@ import type {
 
 interface LiveTrackerViewProps {
   onRecordEvent: (event: CoughEvent) => void;
+  onDeleteEvent: (eventId: string) => void;
   onListeningChange?: (listening: boolean) => void;
 }
 
@@ -56,7 +57,7 @@ const LABEL_META: Record<SoundLabel, { text: string; bar: string; badge: string 
   },
 };
 
-export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTrackerViewProps) {
+export function LiveTrackerView({ onRecordEvent, onDeleteEvent, onListeningChange }: LiveTrackerViewProps) {
   const engineRef = useRef<RespiraAudioEngine | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastCoughTriggerRef = useRef<number>(0);
@@ -70,6 +71,11 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
   const [threshold, setThreshold] = useState(0.25);
   const [micGain, setMicGain] = useState(2.0);
   const [cooldownMs, setCooldownMs] = useState(1400);
+  // Off by default so the sensitivity slider is honest: burst assist may log below threshold.
+  const [burstAssist, setBurstAssist] = useState(false);
+  const [undoEventId, setUndoEventId] = useState<string | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const lastWasNewBoutRef = useRef(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [sessionCoughs, setSessionCoughs] = useState(0);
   const [sessionBouts, setSessionBouts] = useState(0);
@@ -100,8 +106,10 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
 
   const thresholdRef = useRef(threshold);
   const cooldownRef = useRef(cooldownMs);
+  const burstAssistRef = useRef(burstAssist);
   thresholdRef.current = threshold;
   cooldownRef.current = cooldownMs;
+  burstAssistRef.current = burstAssist;
 
   useEffect(() => {
     engineRef.current?.setMicGain(micGain);
@@ -176,26 +184,48 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
     ]);
   };
 
-  const registerCough = (confidence: number, engineMode: 'yamnet' | 'heuristic', viaBurst: boolean) => {
+  const registerCough = (
+    confidence: number,
+    engineMode: 'yamnet' | 'heuristic',
+    viaBurst: boolean,
+    manual = false
+  ) => {
     const now = Date.now();
     const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
     lastCoughTimeRef.current = now;
+    lastWasNewBoutRef.current = isNewBout;
     setSessionCoughs((c) => c + 1);
     if (isNewBout) setSessionBouts((b) => b + 1);
 
     setFlashHit(true);
     window.setTimeout(() => setFlashHit(false), 500);
 
+    const eventId = `${manual ? 'manual' : 'live'}-${now}-${Math.random().toString(36).slice(2, 6)}`;
     onRecordEvent({
-      id: `live-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      id: eventId,
       timestamp: now,
       confidence,
       source: 'live',
       label: 'cough',
     });
 
-    const tag = viaBurst ? 'Cough (burst+ML)' : 'Cough logged';
+    // Undo window: wrong detections must be removable right away.
+    setUndoEventId(eventId);
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = window.setTimeout(() => setUndoEventId(null), 10_000);
+
+    const tag = manual ? 'Cough added manually' : viaBurst ? 'Cough (burst+ML)' : 'Cough logged';
     pushLog(isNewBout ? `${tag} · new bout` : `${tag} · same bout`, confidence, engineMode);
+  };
+
+  const undoLastCough = () => {
+    if (!undoEventId) return;
+    onDeleteEvent(undoEventId);
+    setSessionCoughs((c) => Math.max(0, c - 1));
+    if (lastWasNewBoutRef.current) setSessionBouts((b) => Math.max(0, b - 1));
+    setUndoEventId(null);
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    pushLog('Last cough removed (undo)', 1, 'heuristic');
   };
 
   const toggleMic = async () => {
@@ -214,11 +244,13 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
       engine.setMicGain(micGain);
       engineRef.current = engine;
       setElapsedSec(0);
-      await engine.start(
+      const started = await engine.start(
         (waveform, cls) => {
           setClassification(cls);
           const coughScore = cls.probabilities.cough;
-          const isCoughHit = coughScore >= thresholdRef.current || cls.burstConfirmed;
+          const isCoughHit =
+            coughScore >= thresholdRef.current ||
+            (burstAssistRef.current && cls.burstConfirmed);
           drawWaveform(waveform, isCoughHit);
 
           const now = Date.now();
@@ -250,7 +282,9 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
           setStatusNote(note ?? null);
         }
       );
-      setIsListening(true);
+      // False means the user cancelled during loading: mic stays off.
+      setIsListening(started);
+      if (!started) setEngineStatus('idle');
     } catch (err) {
       setError(
         err instanceof Error
@@ -302,7 +336,7 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
           )}
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-medium">
             <ShieldCheck className="h-3.5 w-3.5" />
-            0 bytes uploaded
+            Audio processed on your phone
           </span>
         </div>
       </div>
@@ -449,6 +483,37 @@ export function LiveTrackerView({ onRecordEvent, onListeningChange }: LiveTracke
                   className="w-full accent-cyan-400"
                 />
               </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => registerCough(1, 'heuristic', false, true)}
+                className="px-4 py-2 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 text-xs font-semibold hover:bg-slate-700 cursor-pointer"
+              >
+                Add cough manually
+              </button>
+              <button
+                type="button"
+                onClick={undoLastCough}
+                disabled={!undoEventId}
+                className="px-4 py-2 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 text-xs font-semibold hover:bg-slate-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Undo last cough
+              </button>
+              <button
+                type="button"
+                aria-pressed={burstAssist}
+                onClick={() => setBurstAssist((v) => !v)}
+                title="When on, a sharp burst plus a moderate ML score can log a cough below your sensitivity threshold."
+                className={`px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  burstAssist
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                    : 'bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                Burst assist {burstAssist ? 'on' : 'off'} (may log below threshold)
+              </button>
             </div>
           </div>
 
