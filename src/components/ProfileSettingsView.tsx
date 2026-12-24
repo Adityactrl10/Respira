@@ -23,6 +23,8 @@ export function ProfileSettingsView({ profile, onSave }: ProfileSettingsViewProp
   const [condition, setCondition] = useState(profile.condition);
   const [sleepStart, setSleepStart] = useState(String(profile.sleepStartHour));
   const [sleepEnd, setSleepEnd] = useState(String(profile.sleepEndHour));
+  const [personalBestPef, setPersonalBestPef] = useState(String(profile.personalBestPefLpm ?? 450));
+  const [emergencyContact, setEmergencyContact] = useState(profile.emergencyContact ?? '');
   const [saved, setSaved] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -34,6 +36,8 @@ export function ProfileSettingsView({ profile, onSave }: ProfileSettingsViewProp
       condition,
       sleepStartHour: Math.max(0, Math.min(23, Number(sleepStart) || profile.sleepStartHour)),
       sleepEndHour: Math.max(0, Math.min(23, Number(sleepEnd) || profile.sleepEndHour)),
+      personalBestPefLpm: Math.max(100, Math.min(900, Number(personalBestPef) || 450)),
+      emergencyContact: emergencyContact.trim(),
     });
     setSaved(true);
     window.setTimeout(() => setSaved(false), 3000);
@@ -147,6 +151,41 @@ export function ProfileSettingsView({ profile, onSave }: ProfileSettingsViewProp
                 className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-400"
               />
             </div>
+          </div>
+        </div>
+
+        {/* Action Plan Baselines */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-800">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Personal Best Peak Flow (L/min)
+            </label>
+            <input
+              type="number"
+              min={100}
+              max={900}
+              value={personalBestPef}
+              onChange={(e) => setPersonalBestPef(e.target.value)}
+              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-400"
+            />
+            <p className="text-[10px] text-slate-500 mt-1">
+              Sets Green (≥80%), Yellow (50–79%), and Red (&lt;50%) zones.
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Emergency Contact Phone (optional)
+            </label>
+            <input
+              type="tel"
+              value={emergencyContact}
+              onChange={(e) => setEmergencyContact(e.target.value)}
+              placeholder="e.g. +91 98765 43210"
+              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+            />
+            <p className="text-[10px] text-slate-500 mt-1">
+              Enables 1-tap call from your Action Plan in Yellow/Red zone.
+            </p>
           </div>
         </div>
 

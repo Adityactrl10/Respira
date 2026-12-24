@@ -1,4 +1,4 @@
-import type { DailyAirQuality } from '../types';
+import type { AirQualityForecast, DailyAirQuality } from '../types';
 import { toLocalDateKey } from './analytics';
 
 interface GeoResult {
@@ -175,6 +175,79 @@ export async function fetchHistoricalAirQuality(
     }));
   } catch {
     return [];
+  }
+}
+
+/**
+ * Fetches the next 48 hours of Open-Meteo PM2.5 / AQI / Humidity forecast
+ * to deliver preventive flare-up warnings before pollution spikes hit.
+ */
+export async function fetchAirQualityForecast48h(
+  lat: number,
+  lon: number,
+  cityLabel: string
+): Promise<AirQualityForecast | null> {
+  try {
+    const [aqRes, wxRes] = await Promise.all([
+      fetch(
+        `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&hourly=pm2_5,us_aqi&forecast_hours=48&timezone=auto`
+      ),
+      fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=relative_humidity_2m&forecast_hours=48&timezone=auto`
+      ),
+    ]);
+    if (!aqRes.ok || !wxRes.ok) return null;
+
+    const aqJson = (await aqRes.json()) as {
+      hourly?: { time?: string[]; pm2_5?: (number | null)[]; us_aqi?: (number | null)[] };
+    };
+    const wxJson = (await wxRes.json()) as {
+      hourly?: { relative_humidity_2m?: (number | null)[] };
+    };
+
+    const times = aqJson.hourly?.time ?? [];
+    const pm25s = aqJson.hourly?.pm2_5 ?? [];
+    const aqis = aqJson.hourly?.us_aqi ?? [];
+    const humids = (wxJson.hourly?.relative_humidity_2m ?? []).filter(
+      (v): v is number => typeof v === 'number'
+    );
+
+    if (times.length === 0) return null;
+
+    let peakPm25 = -1;
+    let peakAqi = 0;
+    let peakTimeIso = times[0];
+    for (let i = 0; i < times.length; i++) {
+      const p = pm25s[i] ?? 0;
+      const a = aqis[i] ?? 0;
+      if (p > peakPm25) {
+        peakPm25 = p;
+        peakAqi = a;
+        peakTimeIso = times[i];
+      }
+    }
+
+    const avgHumidity =
+      humids.length > 0 ? Math.round(humids.reduce((a, b) => a + b, 0) / humids.length) : 0;
+
+    const riskLevel: AirQualityForecast['riskLevel'] =
+      peakPm25 >= 55 || peakAqi >= 150
+        ? 'High'
+        : peakPm25 >= 35 || peakAqi >= 100
+        ? 'Moderate'
+        : 'Low';
+
+    return {
+      cityLabel,
+      peakPm25: Math.round(Math.max(0, peakPm25) * 10) / 10,
+      peakAqi: Math.round(peakAqi),
+      peakTimeIso,
+      avgHumidity,
+      riskLevel,
+      fetchedAt: Date.now(),
+    };
+  } catch {
+    return null;
   }
 }
 

@@ -17,11 +17,12 @@ import {
   getDailySeries,
   getHourlySeriesToday,
 } from '../lib/analytics';
-import type { CoughEvent, DailyAirQuality, PatientProfile } from '../types';
+import type { AirQualityForecast, CoughEvent, DailyAirQuality, PatientProfile } from '../types';
 
 interface TrendsViewProps {
   events: CoughEvent[];
   airQuality: DailyAirQuality[];
+  forecast: AirQualityForecast | null;
   profile: PatientProfile;
   isFetchingAqi: boolean;
   aqiError: string | null;
@@ -33,6 +34,7 @@ interface TrendsViewProps {
 export function TrendsView({
   events,
   airQuality,
+  forecast,
   profile,
   isFetchingAqi,
   aqiError,
@@ -123,6 +125,39 @@ export function TrendsView({
       {aqiError && (
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
           {aqiError}
+        </div>
+      )}
+
+      {/* 48-Hour Predictive Air Quality Forecast */}
+      {forecast && (
+        <div
+          className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+            forecast.riskLevel === 'High'
+              ? 'bg-rose-500/10 border-rose-500/35'
+              : forecast.riskLevel === 'Moderate'
+              ? 'bg-amber-500/10 border-amber-500/30'
+              : 'bg-emerald-500/10 border-emerald-500/25'
+          }`}
+        >
+          <div>
+            <p className="text-sm font-semibold text-white">
+              Next 48 Hours Forecast ({forecast.cityLabel}): {forecast.riskLevel} Trigger Risk
+            </p>
+            <p className="text-xs text-slate-300 mt-0.5">
+              Expected peak: <strong>PM2.5 {forecast.peakPm25} µg/m³</strong> (AQI {forecast.peakAqi}) around{' '}
+              <strong>
+                {new Date(forecast.peakTimeIso).toLocaleString([], {
+                  weekday: 'short',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}
+              </strong>{' '}
+              · Avg humidity {forecast.avgHumidity}%
+            </p>
+          </div>
+          <span className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-slate-900/70 border border-slate-700 text-slate-200">
+            Open-Meteo 48h
+          </span>
         </div>
       )}
 

@@ -24,7 +24,10 @@ Built as a cross-platform web app so patients and judges can run it directly in 
 - **Trends & Environmental Correlation:**
   - Exact hour-aligned daily chart, 7-day daytime vs. nighttime split, and 30-day **Cough Bouts vs. PM2.5** overlay.
   - Live air quality & weather lookup powered by [Open-Meteo](https://open-meteo.com/) (free, no API key needed) with Pearson correlation (`r`).
-- **1-Page Printable Doctor Brief (SOAP-style):** Clean PDF-ready clinical summary (`window.print()`) plus 30-day CSV export.
+- **1-Page Printable Doctor Brief (SOAP-style) + HL7 FHIR R4 Export:** Clean PDF-ready clinical summary (`window.print()`), 30-day CSV export, and one-click interoperable **HL7 FHIR R4 JSON Bundle** (`Patient`, LOINC-coded `Observation`s, `MedicationStatement`s, and `QuestionnaireResponse`).
+- **Clinical Asthma Action Plan (`Green / Yellow / Red` Zones) & `ACT` Score:** Maps flare risk, peak expiratory flow (`PEF` L/min vs. personal best), check-in burden, and rescue-inhaler frequency into clear step-by-step zone actions with a 1-tap emergency contact call button.
+- **48-Hour Predictive Pollution Forecast:** Uses Open-Meteo's free 48h hourly forecast to warn proactively before PM2.5 spikes hit.
+- **Guided Inhaler Technique Coach & Adherence Streak:** Timed 5-step MDI/spacer guide alongside rescue overuse alerts (`> 2/week`), controller streak counter, and Peak Flow (`PEF`) logging.
 
 ---
 

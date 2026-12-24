@@ -63,8 +63,38 @@ export interface DailyAirQuality {
   humidity: number;
   temperatureC: number;
   usAqi: number;
-  source: 'live' | 'fallback';
+  source: 'live';
   cityLabel: string;
+}
+
+export interface AirQualityForecast {
+  cityLabel: string;
+  peakPm25: number;
+  peakAqi: number;
+  peakTimeIso: string;
+  avgHumidity: number;
+  riskLevel: 'Low' | 'Moderate' | 'High';
+  fetchedAt: number;
+}
+
+export interface PeakFlowReading {
+  id: string;
+  timestamp: number;
+  /** Peak Expiratory Flow in L/min */
+  valueLpm: number;
+  notes: string;
+}
+
+export type ActionZone = 'green' | 'yellow' | 'red';
+
+export interface ActionPlanStatus {
+  zone: ActionZone;
+  label: string;
+  headline: string;
+  steps: string[];
+  actScore: number | null; // 5-25 ACT-inspired control score
+  actLabel: string;
+  latestPefPct: number | null;
 }
 
 export interface RawAudioPrediction {
@@ -96,6 +126,10 @@ export interface PatientProfile {
   sleepStartHour: number;
   sleepEndHour: number;
   city: string;
+  /** Personal best Peak Expiratory Flow in L/min (for Green/Yellow/Red zone thresholds) */
+  personalBestPefLpm?: number;
+  /** Emergency contact phone number (for quick call in Yellow/Red zone) */
+  emergencyContact?: string;
 }
 
 export interface RedFlagAlert {
@@ -165,4 +199,12 @@ export interface CoughFreeGap {
   durationMs: number;
 }
 
-export type NavTab = 'summary' | 'tracker' | 'vitals' | 'checkin' | 'inhaler' | 'trends' | 'report' | 'settings';
+export type NavTab =
+  | 'summary'
+  | 'tracker'
+  | 'vitals'
+  | 'checkin'
+  | 'inhaler'
+  | 'trends'
+  | 'report'
+  | 'settings';

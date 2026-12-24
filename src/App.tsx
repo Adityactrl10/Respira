@@ -10,19 +10,30 @@ import { TrendsView } from './components/TrendsView';
 import { ScgScanView } from './components/ScgScanView';
 import { detectRedFlags } from './lib/analytics';
 import {
+  fetchAirQualityForecast48h,
   fetchHistoricalAirQuality,
   fetchLiveAirQuality,
   fetchLiveAirQualityByCoords,
   getCurrentCoordinates,
 } from './lib/aqi';
 import { clearAllLocalData, loadState, saveState, type RespiraState } from './lib/storage';
-import type { CheckInEntry, CoughEvent, InhalerLog, NavTab, PatientProfile, VitalsReading } from './types';
+import type {
+  AirQualityForecast,
+  CheckInEntry,
+  CoughEvent,
+  InhalerLog,
+  NavTab,
+  PatientProfile,
+  PeakFlowReading,
+  VitalsReading,
+} from './types';
 
 export default function App() {
   const [state, setState] = useState<RespiraState>(() => loadState());
   const [activeTab, setActiveTab] = useState<NavTab>('summary');
   const [isFetchingAqi, setIsFetchingAqi] = useState(false);
   const [aqiError, setAqiError] = useState<string | null>(null);
+  const [forecast, setForecast] = useState<AirQualityForecast | null>(null);
   const [isTrackingLive, setIsTrackingLive] = useState(false);
 
   useEffect(() => {
@@ -68,6 +79,14 @@ export default function App() {
 
   const handleRemoveInhalerLog = useCallback((id: string) => {
     setState((prev) => ({ ...prev, inhalerLogs: prev.inhalerLogs.filter((l) => l.id !== id) }));
+  }, []);
+
+  const handleAddPeakFlow = useCallback((reading: PeakFlowReading) => {
+    setState((prev) => ({ ...prev, peakFlows: [...prev.peakFlows, reading] }));
+  }, []);
+
+  const handleRemovePeakFlow = useCallback((id: string) => {
+    setState((prev) => ({ ...prev, peakFlows: prev.peakFlows.filter((p) => p.id !== id) }));
   }, []);
 
   const handleSaveProfile = useCallback((profile: PatientProfile) => {
@@ -134,15 +153,17 @@ export default function App() {
     setIsFetchingAqi(true);
     try {
       const coords = await getCurrentCoordinates();
-      const [live, history] = await Promise.all([
+      const [live, history, fc] = await Promise.all([
         fetchLiveAirQualityByCoords(coords.lat, coords.lon),
         fetchHistoricalAirQuality(coords.lat, coords.lon, 30, ''),
+        fetchAirQualityForecast48h(coords.lat, coords.lon, ''),
       ]);
       if (!live) {
         setAqiError('Location found, but could not fetch live air quality right now.');
       } else {
         upsertAqi(live);
         upsertAqiMany(history.map((h) => ({ ...h, cityLabel: live.cityLabel })));
+        if (fc) setForecast({ ...fc, cityLabel: live.cityLabel });
       }
     } catch {
       setAqiError('Location permission denied. Allow GPS in your browser or enter your city in Trends & AQI.');
@@ -155,20 +176,21 @@ export default function App() {
     setState((prev) => clearAllLocalData(prev.profile));
   }, []);
 
-  // On startup: get GPS location, fetch live AQI, and backfill 30 days of historical AQI
+  // On startup: get GPS location, fetch live AQI, 30-day history backfill, and 48h forecast
   useEffect(() => {
     void (async () => {
       try {
         setIsFetchingAqi(true);
         const coords = await getCurrentCoordinates();
-        const [live, history] = await Promise.all([
+        const [live, history, fc] = await Promise.all([
           fetchLiveAirQualityByCoords(coords.lat, coords.lon),
           fetchHistoricalAirQuality(coords.lat, coords.lon, 30, ''),
+          fetchAirQualityForecast48h(coords.lat, coords.lon, ''),
         ]);
         if (live) {
           upsertAqi(live);
-          // Tag historical entries with the resolved city label
           upsertAqiMany(history.map((h) => ({ ...h, cityLabel: live.cityLabel })));
+          if (fc) setForecast({ ...fc, cityLabel: live.cityLabel });
         }
       } catch {
         setAqiError('Allow browser Location access or enter your city in Trends & AQI.');
@@ -202,6 +224,8 @@ export default function App() {
               vitals={state.vitals}
               profile={state.profile}
               inhalerLogs={state.inhalerLogs}
+              peakFlows={state.peakFlows}
+              forecast={forecast}
               isFetchingAqi={isFetchingAqi}
               aqiError={aqiError}
               onRefreshAqi={handleRefreshAqi}
@@ -236,8 +260,12 @@ export default function App() {
           {activeTab === 'inhaler' && (
             <InhalerLogView
               inhalerLogs={state.inhalerLogs}
+              peakFlows={state.peakFlows}
+              personalBestPefLpm={state.profile.personalBestPefLpm ?? 450}
               onAddLog={handleAddInhalerLog}
               onRemoveLog={handleRemoveInhalerLog}
+              onAddPeakFlow={handleAddPeakFlow}
+              onRemovePeakFlow={handleRemovePeakFlow}
             />
           )}
 
@@ -245,6 +273,7 @@ export default function App() {
             <TrendsView
               events={state.events}
               airQuality={state.airQuality}
+              forecast={forecast}
               profile={state.profile}
               isFetchingAqi={isFetchingAqi}
               aqiError={aqiError}
@@ -262,6 +291,7 @@ export default function App() {
               vitals={state.vitals}
               profile={state.profile}
               inhalerLogs={state.inhalerLogs}
+              peakFlows={state.peakFlows}
             />
           )}
 

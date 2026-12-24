@@ -1,6 +1,7 @@
-import { Download, Printer, Wind } from 'lucide-react';
+import { Download, FileJson, Printer, Wind } from 'lucide-react';
 import {
   buildPeriodReports,
+  computeActionPlanStatus,
   computeFlareRisk,
   computePearsonCorrelation,
   detectRedFlags,
@@ -8,12 +9,14 @@ import {
   getDailySeries,
   getWeeklyDoseCounts,
 } from '../lib/analytics';
+import { buildFhirR4Bundle } from '../lib/fhir';
 import type {
   CheckInEntry,
   CoughEvent,
   DailyAirQuality,
   InhalerLog,
   PatientProfile,
+  PeakFlowReading,
   VitalsReading,
 } from '../types';
 
@@ -24,14 +27,17 @@ interface ReportViewProps {
   vitals: VitalsReading[];
   profile: PatientProfile;
   inhalerLogs: InhalerLog[];
+  peakFlows: PeakFlowReading[];
 }
 
-export function ReportView({ events, checkIns, airQuality, vitals, profile, inhalerLogs }: ReportViewProps) {
+export function ReportView({ events, checkIns, airQuality, vitals, profile, inhalerLogs, peakFlows }: ReportViewProps) {
   const reports = buildPeriodReports(events, profile);
   const flareRisk = computeFlareRisk(events, airQuality, checkIns, profile, new Date(), vitals, inhalerLogs);
   const alerts = detectRedFlags(events, airQuality, checkIns, profile, new Date(), vitals, inhalerLogs);
+  const actionPlan = computeActionPlanStatus(flareRisk, checkIns, inhalerLogs, peakFlows, profile);
   const latestCheckIn = [...checkIns].sort((a, b) => b.timestamp - a.timestamp)[0];
   const latestVitals = [...vitals].sort((a, b) => b.timestamp - a.timestamp)[0];
+  const latestPef = [...peakFlows].sort((a, b) => b.timestamp - a.timestamp)[0];
   const { overused, rescueCount } = detectRescueOveruse(inhalerLogs);
   const { controllerCount } = getWeeklyDoseCounts(inhalerLogs);
 
@@ -71,6 +77,25 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
     URL.revokeObjectURL(url);
   };
 
+  const exportFhir = () => {
+    const bundle = buildFhirR4Bundle({
+      profile,
+      events,
+      vitals,
+      checkIns,
+      inhalerLogs,
+      peakFlows,
+      airQuality,
+    });
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/fhir+json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'respira-fhir-r4-bundle.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const generatedDate = new Date().toLocaleDateString('en-US', {
     month: 'long',
     day: 'numeric',
@@ -89,7 +114,14 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
             Print-optimized SOAP-style summary built for a 30-second doctor review
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={exportFhir}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-sm font-medium hover:bg-indigo-500/30 transition cursor-pointer"
+          >
+            <FileJson className="h-4 w-4" />
+            Export FHIR R4
+          </button>
           <button
             onClick={exportCsv}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 text-sm font-medium hover:bg-slate-700 transition cursor-pointer"
@@ -209,6 +241,16 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
               <p>
                 <strong>Flare-Up Risk Score:</strong> {flareRisk.score}/100 ({flareRisk.level})
               </p>
+              <p>
+                <strong>Action Plan Zone:</strong> {actionPlan.label}
+                {actionPlan.actScore !== null ? ` · ACT: ${actionPlan.actScore}/25 (${actionPlan.actLabel})` : ''}
+              </p>
+              {latestPef && (
+                <p>
+                  <strong>Latest Peak Flow:</strong> {latestPef.valueLpm} L/min
+                  {actionPlan.latestPefPct !== null ? ` (${actionPlan.latestPefPct}% of personal best)` : ''}
+                </p>
+              )}
               <p>
                 <strong>PM2.5 ↔ Cough Bout Correlation:</strong>{' '}
                 {corr !== null ? `r = ${corr}` : 'Insufficient paired data'}

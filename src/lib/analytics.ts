@@ -1,4 +1,6 @@
 import type {
+  ActionPlanStatus,
+  ActionZone,
   CheckInEntry,
   CoughBout,
   CoughEvent,
@@ -7,6 +9,7 @@ import type {
   FlareRiskSummary,
   InhalerLog,
   PatientProfile,
+  PeakFlowReading,
   PeriodReport,
   RedFlagAlert,
   VitalsReading,
@@ -493,6 +496,147 @@ export function detectRescueOveruse(
     overused: rescueCount > 2,
     rescueCount,
     weekDoses: rescueDoses,
+  };
+}
+
+/**
+ * Counts consecutive calendar days ending today (or yesterday) with a controller dose logged.
+ */
+export function getControllerStreakDays(inhalerLogs: InhalerLog[], now = new Date()): number {
+  const controllerDays = new Set(
+    inhalerLogs
+      .filter((l) => l.doseType === 'controller')
+      .map((l) => toLocalDateKey(l.timestamp))
+  );
+  if (controllerDays.size === 0) return 0;
+
+  let streak = 0;
+  const cursor = startOfLocalDay(now);
+  // Allow streak to continue if user hasn't taken today's dose yet but took yesterday's
+  if (!controllerDays.has(toLocalDateKey(cursor))) {
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  while (controllerDays.has(toLocalDateKey(cursor))) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+/**
+ * Computes an Asthma Control Test (ACT)-inspired 5–25 control score from the latest check-in
+ * and 7-day rescue inhaler usage (20–25 Well Controlled, 16–19 Not Well Controlled, <=15 Poor).
+ */
+export function computeActScore(
+  checkIns: CheckInEntry[],
+  inhalerLogs: InhalerLog[],
+  now = new Date()
+): { score: number | null; label: string } {
+  const latest = [...checkIns].sort((a, b) => b.timestamp - a.timestamp)[0];
+  if (!latest) return { score: null, label: 'Complete a Check-In' };
+
+  const { rescueCount } = getWeeklyDoseCounts(inhalerLogs, now);
+  const rescueScore =
+    rescueCount === 0 ? 5 : rescueCount <= 2 ? 4 : rescueCount <= 4 ? 3 : rescueCount <= 7 ? 2 : 1;
+
+  const score = Math.max(
+    5,
+    Math.min(
+      25,
+      latest.frequencyScore +
+        latest.sleepDisruptionScore +
+        latest.dailyTaskImpactScore +
+        latest.energyScore +
+        rescueScore
+    )
+  );
+
+  const label =
+    score >= 20 ? 'Well Controlled' : score >= 16 ? 'Needs Attention' : 'Poorly Controlled';
+  return { score, label };
+}
+
+/**
+ * Maps patient metrics onto the standardized NIH/GINA Green / Yellow / Red Asthma Action Plan.
+ */
+export function computeActionPlanStatus(
+  flareRisk: FlareRiskSummary,
+  checkIns: CheckInEntry[],
+  inhalerLogs: InhalerLog[],
+  peakFlows: PeakFlowReading[],
+  profile: PatientProfile,
+  now = new Date()
+): ActionPlanStatus {
+  const act = computeActScore(checkIns, inhalerLogs, now);
+  const { overused, rescueCount } = detectRescueOveruse(inhalerLogs, now);
+  const latestPef = [...peakFlows].sort((a, b) => b.timestamp - a.timestamp)[0];
+  const personalBest = profile.personalBestPefLpm ?? 0;
+  const latestPefPct =
+    latestPef && personalBest > 0 ? Math.round((latestPef.valueLpm / personalBest) * 100) : null;
+
+  let zone: ActionZone = 'green';
+  if (
+    flareRisk.score >= 75 ||
+    (act.score !== null && act.score <= 15) ||
+    (latestPefPct !== null && latestPefPct < 50) ||
+    rescueCount >= 5
+  ) {
+    zone = 'red';
+  } else if (
+    flareRisk.score >= 45 ||
+    (act.score !== null && act.score <= 19) ||
+    (latestPefPct !== null && latestPefPct < 80) ||
+    overused
+  ) {
+    zone = 'yellow';
+  }
+
+  if (zone === 'red') {
+    return {
+      zone,
+      label: 'Red Zone · Medical Alert',
+      headline: 'Symptoms or readings show significant flare risk — act promptly.',
+      steps: [
+        'Use your prescribed quick-relief (rescue) medication as directed on your action plan.',
+        'Sit upright, use slow pursed-lip breathing, and move away from smoke/dust.',
+        'Contact your doctor or seek urgent medical care if breathing does not improve quickly.',
+        'Share your Doctor Brief / FHIR report with your clinician immediately.',
+      ],
+      actScore: act.score,
+      actLabel: act.label,
+      latestPefPct,
+    };
+  }
+
+  if (zone === 'yellow') {
+    return {
+      zone,
+      label: 'Yellow Zone · Caution',
+      headline: 'Early flare warning — step up monitoring and avoid known triggers.',
+      steps: [
+        'Keep your rescue inhaler within reach at all times today.',
+        'Stay indoors when PM2.5 is elevated; keep windows closed during peak haze.',
+        'Re-check your peak flow, cough count, and nighttime awakening tonight.',
+        'Message your clinician if rescue use continues exceeding 2× per week.',
+      ],
+      actScore: act.score,
+      actLabel: act.label,
+      latestPefPct,
+    };
+  }
+
+  return {
+    zone,
+    label: 'Green Zone · Doing Well',
+    headline: 'Breathing and symptom control are currently within your target zone.',
+    steps: [
+      'Continue your regular controller medication routine as prescribed.',
+      'Check the 48-hour air quality forecast before outdoor exercise.',
+      'Log weekly check-ins and occasional SCG / Peak Flow baselines to stay ahead of changes.',
+    ],
+    actScore: act.score,
+    actLabel: act.label,
+    latestPefPct,
   };
 }
 
