@@ -127,12 +127,14 @@ export interface VitalsReading {
   heartRateBpm: number;
   /** Breathing / respiratory rate in breaths per minute */
   breathingRateRpm: number;
+  /** Heart rate variability (RMSSD in milliseconds, 0 if unavailable) */
+  hrvRmssdMs?: number;
   /** Signal Quality Index in [0, 100] */
   signalQualityPct: number;
   /** Scan duration in seconds */
   durationSec: number;
   /** Method identifier */
-  method: 'pos-rppg';
+  method: 'pos-rppg' | 'pos-chrom-multi-roi';
 }
 
 export type NavTab = 'summary' | 'tracker' | 'vitals' | 'checkin' | 'trends' | 'report';

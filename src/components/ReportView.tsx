@@ -214,6 +214,10 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile }: Re
                       latestVitals.breathingRateRpm > 0
                         ? `${latestVitals.breathingRateRpm} breaths/min`
                         : 'RR n/a'
+                    }${
+                      latestVitals.hrvRmssdMs && latestVitals.hrvRmssdMs > 0
+                        ? ` · HRV ${latestVitals.hrvRmssdMs} ms`
+                        : ''
                     } (SQI ${latestVitals.signalQualityPct}%)`
                   : 'No camera vitals scan recorded'}
               </p>

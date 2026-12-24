@@ -1,20 +1,20 @@
 /**
- * On-device contactless rPPG (remote photoplethysmography) engine.
+ * Advanced on-device contactless rPPG (remote photoplethysmography) engine.
  *
- * Implements the Plane-Orthogonal-to-Skin (POS) algorithm (Wang et al., IEEE TBME 2017)
- * with mandatory safety gates so inanimate objects (walls, blankets, ceilings) do NOT
- * produce fake heart rate readings:
+ * Pipeline modeled after peer-reviewed open-source toolboxes (`phuselab/pyVHR` & `ubicomplab/rPPG-Toolbox`):
+ * 1. Multi-ROI skin-pixel-weighted RGB trace (Forehead + Left Cheek + Right Cheek via MediaPipe FaceLandmarker).
+ * 2. Dual chrominance demixing: POS (Wang et al., IEEE TBME 2017) + CHROM (de Haan & Jeanne, IEEE TBME 2013).
+ * 3. Zero-phase forward-backward (`filtfilt`) biquad Butterworth bandpass filtering:
+ *    - Cardiac band:     0.75 – 3.0 Hz (45 – 180 BPM)
+ *    - Respiratory band: 0.13 – 0.48 Hz (8 – 29 breaths/min)
+ * 4. Sub-bin parabolic DFT interpolation + POS/CHROM cross-agreement SNR scoring.
+ * 5. Time-domain systolic peak detection -> Inter-Beat Intervals (IBIs) -> HRV (RMSSD in ms).
  *
- * 1. YCbCr Skin-Pixel Gate: requires >= 40% genuine skin-tone pixels inside the ROI
- *    and averages RGB *only* across those skin pixels (ignoring hair/background).
- * 2. Brightness & Stability Gate: rejects too dark, blown-out glare, or extreme motion.
- * 3. Spectral SNR & Peak-Prominence Gate: rejects flat sensor noise and weak flicker peaks.
- *
- * Privacy: Only aggregate RGB averages are stored briefly in memory; 0 video bytes leave the device.
+ * Privacy: Zero video bytes ever leave the device.
  */
 
 export interface RppgSample {
-  t: number; // seconds from scan start
+  t: number;
   r: number;
   g: number;
   b: number;
@@ -35,7 +35,11 @@ export interface RppgEstimate {
   elapsedSec: number;
   fps: number;
   heartRateBpm: number | null;
+  posHrBpm: number | null;
+  chromHrBpm: number | null;
+  algorithmsAgree: boolean;
   breathingRateRpm: number | null;
+  hrvRmssdMs: number | null;
   signalQualityPct: number;
   skinPct: number;
   pulseWave: number[];
@@ -43,16 +47,13 @@ export interface RppgEstimate {
   lightingHint: RppgHint;
 }
 
-const MAX_WINDOW_SEC = 18;
+const MAX_WINDOW_SEC = 20;
 const MIN_HR_WINDOW_SEC = 7;
 const MIN_RR_WINDOW_SEC = 10;
-const MIN_SKIN_PCT = 40;
+const MIN_SKIN_PCT = 35;
 const MIN_LOCK_SQI = 35;
 
-/**
- * Classifies a pixel as human skin using standard YCbCr chrominance bounds
- * (works across diverse skin tones while rejecting white/gray/blue blankets, walls, etc.).
- */
+/** Standard YCbCr skin-tone chrominance bounds (inclusive across skin tones). */
 export function isSkinPixelYCbCr(r: number, g: number, b: number): boolean {
   const y = 0.299 * r + 0.587 * g + 0.114 * b;
   if (y < 42 || y > 240) return false;
@@ -61,74 +62,31 @@ export function isSkinPixelYCbCr(r: number, g: number, b: number): boolean {
   return cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
 }
 
-/**
- * Extracts mean RGB strictly from skin pixels inside an RGBA ImageData ROI.
- */
-export function extractSkinRoiStats(rgba: Uint8ClampedArray): {
-  r: number;
-  g: number;
-  b: number;
-  skinPct: number;
-  brightness: number;
-} {
-  let rSkin = 0;
-  let gSkin = 0;
-  let bSkin = 0;
-  let skinCount = 0;
-  let brightnessSum = 0;
-  const totalPx = rgba.length / 4;
-
-  for (let i = 0; i < rgba.length; i += 4) {
-    const r = rgba[i];
-    const g = rgba[i + 1];
-    const b = rgba[i + 2];
-    brightnessSum += (r + g + b) / 3;
-    if (isSkinPixelYCbCr(r, g, b)) {
-      rSkin += r;
-      gSkin += g;
-      bSkin += b;
-      skinCount += 1;
-    }
-  }
-
-  const brightness = totalPx > 0 ? brightnessSum / totalPx : 0;
-  const skinPct = totalPx > 0 ? Math.round((skinCount / totalPx) * 100) : 0;
-  if (skinCount === 0) {
-    return { r: 0, g: 0, b: 0, skinPct: 0, brightness };
-  }
-  return {
-    r: rSkin / skinCount,
-    g: gSkin / skinCount,
-    b: bSkin / skinCount,
-    skinPct,
-    brightness,
-  };
-}
-
 function mean(arr: number[]): number {
   if (arr.length === 0) return 0;
-  return arr.reduce((a, b) => a + b, 0) / arr.length;
+  let s = 0;
+  for (let i = 0; i < arr.length; i++) s += arr[i];
+  return s / arr.length;
 }
 
 function std(arr: number[], avg = mean(arr)): number {
   if (arr.length < 2) return 0;
-  let sum = 0;
+  let s = 0;
   for (let i = 0; i < arr.length; i++) {
     const d = arr[i] - avg;
-    sum += d * d;
+    s += d * d;
   }
-  return Math.sqrt(sum / arr.length);
+  return Math.sqrt(s / arr.length);
 }
 
 function resampleUniform(times: number[], values: number[], targetFs: number): number[] {
   if (times.length < 4) return [];
   const t0 = times[0];
   const tEnd = times[times.length - 1];
-  const duration = tEnd - t0;
-  const n = Math.floor(duration * targetFs);
+  const n = Math.floor((tEnd - t0) * targetFs);
   if (n < 8) return [];
 
-  const out: number[] = new Array(n);
+  const out = new Array<number>(n);
   let j = 0;
   for (let i = 0; i < n; i++) {
     const t = t0 + i / targetFs;
@@ -140,22 +98,77 @@ function resampleUniform(times: number[], values: number[], targetFs: number): n
   return out;
 }
 
-function movingAverage(signal: number[], win: number): number[] {
-  const half = Math.max(1, Math.floor(win / 2));
-  const out: number[] = new Array(signal.length);
+/** 2nd-order Butterworth biquad filter (forward) */
+interface BiquadCoeffs {
+  b0: number;
+  b1: number;
+  b2: number;
+  a1: number;
+  a2: number;
+}
+
+function designLowPassBiquad(fs: number, fc: number): BiquadCoeffs {
+  const k = Math.tan(Math.PI * Math.min(fc, fs * 0.45) / fs);
+  const norm = 1 / (1 + Math.SQRT2 * k + k * k);
+  const b0 = k * k * norm;
+  return {
+    b0,
+    b1: 2 * b0,
+    b2: b0,
+    a1: 2 * (k * k - 1) * norm,
+    a2: (1 - Math.SQRT2 * k + k * k) * norm,
+  };
+}
+
+function designHighPassBiquad(fs: number, fc: number): BiquadCoeffs {
+  const k = Math.tan(Math.PI * Math.min(fc, fs * 0.45) / fs);
+  const norm = 1 / (1 + Math.SQRT2 * k + k * k);
+  return {
+    b0: norm,
+    b1: -2 * norm,
+    b2: norm,
+    a1: 2 * (k * k - 1) * norm,
+    a2: (1 - Math.SQRT2 * k + k * k) * norm,
+  };
+}
+
+function applyBiquad(signal: number[], c: BiquadCoeffs): number[] {
+  const out = new Array<number>(signal.length);
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
   for (let i = 0; i < signal.length; i++) {
-    const lo = Math.max(0, i - half);
-    const hi = Math.min(signal.length - 1, i + half);
-    let s = 0;
-    for (let k = lo; k <= hi; k++) s += signal[k];
-    out[i] = s / (hi - lo + 1);
+    const x0 = signal[i];
+    const y0 = c.b0 * x0 + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+    out[i] = y0;
+    x2 = x1;
+    x1 = x0;
+    y2 = y1;
+    y1 = y0;
   }
   return out;
 }
 
-function detrend(signal: number[], fs: number, windowSec: number): number[] {
-  const smooth = movingAverage(signal, Math.max(3, Math.round(fs * windowSec)));
-  return signal.map((v, i) => v - smooth[i]);
+/** Zero-phase forward-backward (`filtfilt`) Butterworth bandpass filter */
+function butterworthBandpassZeroPhase(
+  signal: number[],
+  fs: number,
+  lowHz: number,
+  highHz: number
+): number[] {
+  if (signal.length < 12) return signal;
+  const avg = mean(signal);
+  const centered = signal.map((v) => v - avg);
+  const hp = designHighPassBiquad(fs, lowHz);
+  const lp = designLowPassBiquad(fs, highHz);
+
+  // Forward pass
+  const fwd = applyBiquad(applyBiquad(centered, hp), lp);
+  // Reverse pass (cancels phase lag!)
+  const rev = [...fwd].reverse();
+  const back = applyBiquad(applyBiquad(rev, hp), lp);
+  return back.reverse();
 }
 
 function applyHamming(signal: number[]): number[] {
@@ -164,19 +177,21 @@ function applyHamming(signal: number[]): number[] {
   return signal.map((v, i) => v * (0.54 - 0.46 * Math.cos((2 * Math.PI * i) / (n - 1))));
 }
 
-function findSpectralPeak(
+/** Exact DFT power spectrum with sub-bin parabolic interpolation for crisp peak accuracy. */
+function analyzeSpectrum(
   signal: number[],
   fs: number,
   minHz: number,
   maxHz: number,
   stepHz: number
-): { peakHz: number; snrRatio: number } {
+): { peakHz: number; snrRatio: number; powers: number[]; freqs: number[] } {
   const windowed = applyHamming(signal);
   const n = windowed.length;
-  let bestHz = minHz;
+  const powers: number[] = [];
+  const freqs: number[] = [];
+  let bestIdx = 0;
   let bestPower = -1;
   let sumPower = 0;
-  let bins = 0;
 
   for (let hz = minHz; hz <= maxHz + 1e-6; hz += stepHz) {
     let re = 0;
@@ -188,19 +203,34 @@ function findSpectralPeak(
       im -= windowed[k] * Math.sin(ang);
     }
     const power = (re * re + im * im) / (n * n);
+    powers.push(power);
+    freqs.push(hz);
     sumPower += power;
-    bins += 1;
     if (power > bestPower) {
       bestPower = power;
-      bestHz = hz;
+      bestIdx = powers.length - 1;
     }
   }
 
-  const avgPower = bins > 0 ? sumPower / bins : 1e-9;
+  // Quadratic (parabolic) sub-bin interpolation around peak bin
+  let peakHz = freqs[bestIdx] ?? minHz;
+  if (bestIdx > 0 && bestIdx < powers.length - 1) {
+    const alpha = powers[bestIdx - 1];
+    const beta = powers[bestIdx];
+    const gamma = powers[bestIdx + 1];
+    const denom = alpha - 2 * beta + gamma;
+    if (Math.abs(denom) > 1e-12) {
+      const delta = Math.max(-0.5, Math.min(0.5, (0.5 * (alpha - gamma)) / denom));
+      peakHz = freqs[bestIdx] + delta * stepHz;
+    }
+  }
+
+  const avgPower = powers.length > 0 ? sumPower / powers.length : 1e-9;
   const snrRatio = avgPower > 0 ? bestPower / avgPower : 0;
-  return { peakHz: bestHz, snrRatio };
+  return { peakHz, snrRatio, powers, freqs };
 }
 
+/** POS algorithm (Wang et al., IEEE TBME 2017) */
 function computePosPulse(r: number[], g: number[], b: number[], fs: number): number[] {
   const n = r.length;
   const winLen = Math.max(16, Math.round(fs * 1.6));
@@ -227,10 +257,7 @@ function computePosPulse(r: number[], g: number[], b: number[], fs: number): num
       s2[k] = -2 * rn + gn + bn;
     }
 
-    const s1Std = std(s1);
-    const s2Std = std(s2) || 1e-6;
-    const alpha = s1Std / s2Std;
-
+    const alpha = std(s1) / (std(s2) || 1e-6);
     const h = new Array<number>(winLen);
     for (let k = 0; k < winLen; k++) h[k] = s1[k] + alpha * s2[k];
     const hMean = mean(h);
@@ -238,6 +265,91 @@ function computePosPulse(r: number[], g: number[], b: number[], fs: number): num
   }
 
   return out;
+}
+
+/** CHROM algorithm (de Haan & Jeanne, IEEE TBME 2013) */
+function computeChromPulse(r: number[], g: number[], b: number[], fs: number): number[] {
+  const n = r.length;
+  const winLen = Math.max(16, Math.round(fs * 1.6));
+  const out = new Array<number>(n).fill(0);
+  if (n <= winLen) return out;
+
+  for (let start = 0; start <= n - winLen; start++) {
+    const end = start + winLen;
+    const rs = r.slice(start, end);
+    const gs = g.slice(start, end);
+    const bs = b.slice(start, end);
+
+    const mr = mean(rs) || 1;
+    const mg = mean(gs) || 1;
+    const mb = mean(bs) || 1;
+
+    const xs = new Array<number>(winLen);
+    const ys = new Array<number>(winLen);
+    for (let k = 0; k < winLen; k++) {
+      const rn = rs[k] / mr;
+      const gn = gs[k] / mg;
+      const bn = bs[k] / mb;
+      xs[k] = 3 * rn - 2 * gn;
+      ys[k] = 1.5 * rn + gn - 1.5 * bn;
+    }
+
+    const alpha = std(xs) / (std(ys) || 1e-6);
+    const h = new Array<number>(winLen);
+    for (let k = 0; k < winLen; k++) h[k] = xs[k] - alpha * ys[k];
+    const hMean = mean(h);
+    for (let k = 0; k < winLen; k++) out[start + k] += h[k] - hMean;
+  }
+
+  return out;
+}
+
+/** Estimates time-domain HRV (RMSSD in ms) from clean filtered systolic BVP peaks. */
+function computeRmssdMs(bvp: number[], fs: number, expectedBpm: number): number | null {
+  if (bvp.length < fs * 6) return null;
+  const s = std(bvp);
+  if (s < 1e-6) return null;
+
+  const minPeakGapSamples = Math.max(
+    Math.floor(fs * 0.35),
+    Math.floor((fs * 60) / Math.max(60, expectedBpm * 1.45))
+  );
+  const threshold = mean(bvp) + s * 0.4;
+
+  const peakTimesMs: number[] = [];
+  let lastPeakIdx = -minPeakGapSamples;
+  for (let i = 1; i < bvp.length - 1; i++) {
+    if (
+      bvp[i] > threshold &&
+      bvp[i] >= bvp[i - 1] &&
+      bvp[i] > bvp[i + 1] &&
+      i - lastPeakIdx >= minPeakGapSamples
+    ) {
+      peakTimesMs.push((i / fs) * 1000);
+      lastPeakIdx = i;
+    }
+  }
+
+  if (peakTimesMs.length < 5) return null;
+
+  // Keep only physiologically valid IBIs (350–1300 ms)
+  const ibis: number[] = [];
+  for (let i = 1; i < peakTimesMs.length; i++) {
+    const dt = peakTimesMs[i] - peakTimesMs[i - 1];
+    if (dt >= 350 && dt <= 1300) ibis.push(dt);
+  }
+  if (ibis.length < 4) return null;
+
+  // Filter successive differences > 220ms to suppress missed-beat spikes
+  const sqDiffs: number[] = [];
+  for (let i = 1; i < ibis.length; i++) {
+    const diff = ibis[i] - ibis[i - 1];
+    if (Math.abs(diff) <= 220) sqDiffs.push(diff * diff);
+  }
+  if (sqDiffs.length < 3) return null;
+
+  const rmssd = Math.round(Math.sqrt(mean(sqDiffs)));
+  return rmssd >= 10 && rmssd <= 180 ? rmssd : null;
 }
 
 function normalizeForPlot(arr: number[]): number[] {
@@ -251,28 +363,31 @@ export class RespiraRppgEngine {
   private samples: RppgSample[] = [];
   private smoothedHr: number | null = null;
   private smoothedRr: number | null = null;
+  private smoothedHrv: number | null = null;
   private badSkinFrames = 0;
 
   reset(): void {
     this.samples = [];
     this.smoothedHr = null;
     this.smoothedRr = null;
+    this.smoothedHrv = null;
     this.badSkinFrames = 0;
   }
 
   reportNoFace(): RppgEstimate {
     this.badSkinFrames += 1;
-    // Immediately wipe stale readings when the face leaves view (lips/nose/ears/blanket!)
     if (this.badSkinFrames >= 5) {
-      this.samples = [];
-      this.smoothedHr = null;
-      this.smoothedRr = null;
+      this.reset();
     }
     return {
       elapsedSec: 0,
       fps: 0,
       heartRateBpm: null,
+      posHrBpm: null,
+      chromHrBpm: null,
+      algorithmsAgree: false,
       breathingRateRpm: null,
+      hrvRmssdMs: null,
       signalQualityPct: 0,
       skinPct: 0,
       pulseWave: [],
@@ -289,14 +404,17 @@ export class RespiraRppgEngine {
     skinPct: number,
     brightness: number
   ): RppgEstimate {
-    // 1. Lighting gates
     if (brightness < 45) {
       this.reset();
       return {
         elapsedSec: 0,
         fps: 0,
         heartRateBpm: null,
+        posHrBpm: null,
+        chromHrBpm: null,
+        algorithmsAgree: false,
         breathingRateRpm: null,
+        hrvRmssdMs: null,
         signalQualityPct: 0,
         skinPct,
         pulseWave: [],
@@ -311,7 +429,11 @@ export class RespiraRppgEngine {
         elapsedSec: 0,
         fps: 0,
         heartRateBpm: null,
+        posHrBpm: null,
+        chromHrBpm: null,
+        algorithmsAgree: false,
         breathingRateRpm: null,
+        hrvRmssdMs: null,
         signalQualityPct: 0,
         skinPct,
         pulseWave: [],
@@ -320,20 +442,18 @@ export class RespiraRppgEngine {
       };
     }
 
-    // 2. Mandatory skin-presence gate (blocks blankets, walls, pillows, ceilings!)
     if (skinPct < MIN_SKIN_PCT) {
       this.badSkinFrames += 1;
-      // Clear readings immediately after ~0.4s with no skin in the box
-      if (this.badSkinFrames >= 10) {
-        this.samples = [];
-        this.smoothedHr = null;
-        this.smoothedRr = null;
-      }
+      if (this.badSkinFrames >= 10) this.reset();
       return {
         elapsedSec: 0,
         fps: 0,
         heartRateBpm: null,
+        posHrBpm: null,
+        chromHrBpm: null,
+        algorithmsAgree: false,
         breathingRateRpm: null,
+        hrvRmssdMs: null,
         signalQualityPct: 0,
         skinPct,
         pulseWave: [],
@@ -356,15 +476,18 @@ export class RespiraRppgEngine {
     const fps =
       elapsedSec > 0.5 ? Math.round((this.samples.length - 1) / elapsedSec) : 0;
 
-    // 3. Check for extreme motion (large sudden jumps in skin brightness)
+    // Motion stability check
     const recentG = this.samples.slice(-20).map((s) => s.g);
-    const motionStd = std(recentG);
-    if (motionStd > 14) {
+    if (std(recentG) > 14) {
       return {
         elapsedSec,
         fps,
         heartRateBpm: null,
+        posHrBpm: null,
+        chromHrBpm: null,
+        algorithmsAgree: false,
         breathingRateRpm: null,
+        hrvRmssdMs: null,
         signalQualityPct: 0,
         skinPct,
         pulseWave: [],
@@ -378,7 +501,11 @@ export class RespiraRppgEngine {
         elapsedSec,
         fps,
         heartRateBpm: null,
+        posHrBpm: null,
+        chromHrBpm: null,
+        algorithmsAgree: false,
         breathingRateRpm: null,
+        hrvRmssdMs: null,
         signalQualityPct: 0,
         skinPct,
         pulseWave: [],
@@ -388,7 +515,7 @@ export class RespiraRppgEngine {
     }
 
     const times = this.samples.map((s) => s.t);
-    const fs = 20;
+    const fs = 25; // 25 Hz uniform grid gives clean 40ms peak resolution for HRV & Butterworth
     const ru = resampleUniform(times, this.samples.map((s) => s.r), fs);
     const gu = resampleUniform(times, this.samples.map((s) => s.g), fs);
     const bu = resampleUniform(times, this.samples.map((s) => s.b), fs);
@@ -398,7 +525,11 @@ export class RespiraRppgEngine {
         elapsedSec,
         fps,
         heartRateBpm: null,
+        posHrBpm: null,
+        chromHrBpm: null,
+        algorithmsAgree: false,
         breathingRateRpm: null,
+        hrvRmssdMs: null,
         signalQualityPct: 0,
         skinPct,
         pulseWave: [],
@@ -407,16 +538,20 @@ export class RespiraRppgEngine {
       };
     }
 
-    // 4. Reject dead-flat static surfaces (zero real modulation)
-    const rawGreenAcStd = std(detrend(gu, fs, 1.0));
-    if (rawGreenAcStd < 0.08) {
+    // Reject dead-flat static surfaces
+    if (std(butterworthBandpassZeroPhase(gu, fs, 0.75, 3.0)) < 0.05) {
       this.smoothedHr = null;
       this.smoothedRr = null;
+      this.smoothedHrv = null;
       return {
         elapsedSec,
         fps,
         heartRateBpm: null,
+        posHrBpm: null,
+        chromHrBpm: null,
+        algorithmsAgree: false,
         breathingRateRpm: null,
+        hrvRmssdMs: null,
         signalQualityPct: 0,
         skinPct,
         pulseWave: [],
@@ -425,44 +560,85 @@ export class RespiraRppgEngine {
       };
     }
 
-    // 5. Heart rate via POS + detrend + spectral SNR gate
-    const rawPulse = computePosPulse(ru, gu, bu, fs);
-    const bpPulse = movingAverage(detrend(rawPulse, fs, 0.8), 3);
-    const hrPeak = findSpectralPeak(bpPulse, fs, 0.8, 2.8, 0.025);
-    const rawHr = Math.round(hrPeak.peakHz * 60);
+    // Dual algorithm extraction + zero-phase Butterworth bandpass (0.75 – 3.0 Hz => 45 – 180 BPM)
+    const posBvp = butterworthBandpassZeroPhase(computePosPulse(ru, gu, bu, fs), fs, 0.75, 3.0);
+    const chromBvp = butterworthBandpassZeroPhase(computeChromPulse(ru, gu, bu, fs), fs, 0.75, 3.0);
 
-    // Stricter SNR scaling so random flicker/noise stays below lock threshold
-    const sqi = Math.max(0, Math.min(100, Math.round(((hrPeak.snrRatio - 2.6) / 6.5) * 100)));
+    const posSpec = analyzeSpectrum(posBvp, fs, 0.75, 3.0, 0.02);
+    const chromSpec = analyzeSpectrum(chromBvp, fs, 0.75, 3.0, 0.02);
+
+    const posHrBpm = Math.round(posSpec.peakHz * 60);
+    const chromHrBpm = Math.round(chromSpec.peakHz * 60);
+    const diffBpm = Math.abs(posHrBpm - chromHrBpm);
+    const algorithmsAgree = diffBpm <= 10;
+
+    // Cross-spectrum product fusion (suppresses non-common artifacts!)
+    const fusedPower = posSpec.powers.map((p, i) => {
+      const pNorm = p / Math.max(1e-12, Math.max(...posSpec.powers));
+      const cNorm =
+        chromSpec.powers[i] / Math.max(1e-12, Math.max(...chromSpec.powers));
+      return pNorm * 0.55 + cNorm * 0.45 + Math.sqrt(pNorm * cNorm) * 0.6;
+    });
+    let bestIdx = 0;
+    for (let i = 1; i < fusedPower.length; i++) {
+      if (fusedPower[i] > fusedPower[bestIdx]) bestIdx = i;
+    }
+    const fusedHr = Math.round(posSpec.freqs[bestIdx] * 60);
+
+    // Combine SNR from both POS & CHROM + reward cross-algorithm agreement
+    const baseSnr = posSpec.snrRatio * 0.55 + chromSpec.snrRatio * 0.45;
+    let sqi = Math.round(((baseSnr - 2.3) / 6.5) * 100);
+    if (algorithmsAgree) sqi += 16;
+    else if (diffBpm > 22) sqi -= 28;
+    sqi = Math.max(0, Math.min(100, sqi));
 
     if (sqi >= MIN_LOCK_SQI) {
       this.smoothedHr =
-        this.smoothedHr === null ? rawHr : Math.round(this.smoothedHr * 0.68 + rawHr * 0.32);
+        this.smoothedHr === null ? fusedHr : Math.round(this.smoothedHr * 0.68 + fusedHr * 0.32);
     } else if (sqi < 15) {
       this.smoothedHr = null;
     }
 
-    // 6. Breathing rate via slow green-channel baseline modulation (only when face locked)
+    // Choose whichever normalized BVP has higher SNR for display & HRV peak picking
+    const bestBvp = posSpec.snrRatio >= chromSpec.snrRatio ? posBvp : chromBvp;
+
+    // Time-domain HRV (RMSSD ms) once HR is reliably locked
+    if (this.smoothedHr !== null && elapsedSec >= 9 && sqi >= 45) {
+      const rmssd = computeRmssdMs(bestBvp, fs, this.smoothedHr);
+      if (rmssd !== null) {
+        this.smoothedHrv =
+          this.smoothedHrv === null ? rmssd : Math.round(this.smoothedHrv * 0.72 + rmssd * 0.28);
+      }
+    } else if (this.smoothedHr === null) {
+      this.smoothedHrv = null;
+    }
+
+    // Breathing rate via zero-phase Butterworth bandpass on green baseline (0.13 – 0.48 Hz => 8 – 29 RPM)
     let breathWave: number[] = [];
     if (elapsedSec >= MIN_RR_WINDOW_SEC && this.smoothedHr !== null) {
-      const slowGreen = movingAverage(detrend(gu, fs, 7.0), Math.round(fs * 0.9));
-      const rrPeak = findSpectralPeak(slowGreen, fs, 0.13, 0.48, 0.01);
-      const rawRr = Math.round(rrPeak.peakHz * 60);
-      if (rrPeak.snrRatio >= 2.8) {
+      const respSignal = butterworthBandpassZeroPhase(gu, fs, 0.13, 0.48);
+      const rrSpec = analyzeSpectrum(respSignal, fs, 0.13, 0.48, 0.01);
+      const rawRr = Math.round(rrSpec.peakHz * 60);
+      if (rrSpec.snrRatio >= 2.5) {
         this.smoothedRr =
           this.smoothedRr === null ? rawRr : Math.round(this.smoothedRr * 0.72 + rawRr * 0.28);
       }
-      breathWave = normalizeForPlot(slowGreen.slice(-Math.min(slowGreen.length, fs * 10)));
+      breathWave = normalizeForPlot(respSignal.slice(-Math.min(respSignal.length, fs * 10)));
     } else if (this.smoothedHr === null) {
       this.smoothedRr = null;
     }
 
-    const pulseWave = normalizeForPlot(bpPulse.slice(-Math.min(bpPulse.length, fs * 6)));
+    const pulseWave = normalizeForPlot(bestBvp.slice(-Math.min(bestBvp.length, fs * 6)));
 
     return {
       elapsedSec,
       fps,
       heartRateBpm: this.smoothedHr,
+      posHrBpm: elapsedSec >= MIN_HR_WINDOW_SEC ? posHrBpm : null,
+      chromHrBpm: elapsedSec >= MIN_HR_WINDOW_SEC ? chromHrBpm : null,
+      algorithmsAgree,
       breathingRateRpm: this.smoothedRr,
+      hrvRmssdMs: this.smoothedHrv,
       signalQualityPct: sqi,
       skinPct,
       pulseWave,

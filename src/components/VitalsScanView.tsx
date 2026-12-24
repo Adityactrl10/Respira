@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Camera,
   CameraOff,
   CheckCircle2,
@@ -10,7 +11,7 @@ import {
   ShieldCheck,
   Wind,
 } from 'lucide-react';
-import { ForeheadTracker, type Point2D } from '../lib/faceForehead';
+import { ForeheadTracker, type Point2D, type RoiZoneResult } from '../lib/faceForehead';
 import { RespiraRppgEngine, type RppgEstimate } from '../lib/rppgEngine';
 import type { VitalsReading } from '../types';
 
@@ -21,10 +22,6 @@ interface VitalsScanViewProps {
 
 const SCAN_TARGET_SEC = 25;
 
-/**
- * Maps a normalized [0,1] video landmark coordinate into the visible container
- * pixels taking CSS `object-cover` cropping and optional horizontal mirroring into account.
- */
 function mapLandmarkToOverlay(
   pt: Point2D,
   videoW: number,
@@ -60,6 +57,12 @@ function mapLandmarkToOverlay(
   };
 }
 
+const ZONE_LABEL: Record<RoiZoneResult['name'], string> = {
+  forehead: 'FH',
+  left_cheek: 'LC',
+  right_cheek: 'RC',
+};
+
 export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -77,14 +80,18 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
-  const [faceLocked, setFaceLocked] = useState(false);
+  const [activeZones, setActiveZones] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState(false);
   const [estimate, setEstimate] = useState<RppgEstimate>({
     elapsedSec: 0,
     fps: 0,
     heartRateBpm: null,
+    posHrBpm: null,
+    chromHrBpm: null,
+    algorithmsAgree: false,
     breathingRateRpm: null,
+    hrvRmssdMs: null,
     signalQualityPct: 0,
     skinPct: 0,
     pulseWave: [],
@@ -93,6 +100,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
   });
 
   const isMirrored = facingMode === 'user' && !selectedDeviceId;
+  const faceLocked = activeZones > 0;
 
   const clearOverlay = () => {
     const oc = overlayCanvasRef.current;
@@ -101,9 +109,8 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
     if (ctx) ctx.clearRect(0, 0, oc.width, oc.height);
   };
 
-  const drawForeheadOverlay = (
-    polygon: Point2D[] | null,
-    skinPct: number,
+  const drawMultiRoiOverlay = (
+    zones: RoiZoneResult[] | null,
     video: HTMLVideoElement,
     mirrored: boolean
   ) => {
@@ -121,38 +128,37 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
 
-    if (!polygon || video.videoWidth === 0 || video.videoHeight === 0) return;
+    if (!zones || video.videoWidth === 0 || video.videoHeight === 0) return;
 
-    const mapped = polygon.map((p) =>
-      mapLandmarkToOverlay(p, video.videoWidth, video.videoHeight, w, h, mirrored)
-    );
+    for (const z of zones) {
+      const mapped = z.polygon.map((p) =>
+        mapLandmarkToOverlay(p, video.videoWidth, video.videoHeight, w, h, mirrored)
+      );
+      const ok = z.skinPct >= 35;
 
-    const ok = skinPct >= 40;
-    ctx.beginPath();
-    mapped.forEach((p, idx) => {
-      if (idx === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
-    });
-    ctx.closePath();
+      ctx.beginPath();
+      mapped.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      ctx.closePath();
 
-    ctx.fillStyle = ok ? 'rgba(52, 211, 153, 0.22)' : 'rgba(251, 113, 133, 0.22)';
-    ctx.fill();
-    ctx.strokeStyle = ok ? '#34d399' : '#fb7185';
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
+      ctx.fillStyle = ok ? 'rgba(52, 211, 153, 0.2)' : 'rgba(251, 113, 133, 0.18)';
+      ctx.fill();
+      ctx.strokeStyle = ok ? '#34d399' : '#fb7185';
+      ctx.lineWidth = 2;
+      ctx.stroke();
 
-    // Small label above polygon
-    const topPt = mapped.reduce((best, cur) => (cur.y < best.y ? cur : best), mapped[0]);
-    const label = ok ? `Forehead Locked · ${skinPct}%` : `Forehead Obscured · ${skinPct}%`;
-    ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif';
-    const textW = ctx.measureText(label).width;
-    const lx = Math.max(8, Math.min(w - textW - 18, topPt.x - textW / 2 - 5));
-    const ly = Math.max(8, topPt.y - 26);
-
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.8)';
-    ctx.fillRect(lx, ly, textW + 10, 19);
-    ctx.fillStyle = ok ? '#6ee7b7' : '#fda4af';
-    ctx.fillText(label, lx + 5, ly + 13);
+      const cx = mapped.reduce((s, p) => s + p.x, 0) / mapped.length;
+      const cy = mapped.reduce((s, p) => s + p.y, 0) / mapped.length;
+      const tag = `${ZONE_LABEL[z.name]} ${z.skinPct}%`;
+      ctx.font = '600 10px ui-monospace, monospace';
+      const tw = ctx.measureText(tag).width;
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+      ctx.fillRect(cx - tw / 2 - 4, cy - 8, tw + 8, 15);
+      ctx.fillStyle = ok ? '#6ee7b7' : '#fda4af';
+      ctx.fillText(tag, cx - tw / 2, cy + 3);
+    }
   };
 
   const stopScan = () => {
@@ -170,7 +176,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       videoRef.current.srcObject = null;
     }
     clearOverlay();
-    setFaceLocked(false);
+    setActiveZones(0);
     setIsScanning(false);
   };
 
@@ -229,12 +235,11 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
     setSavedBanner(false);
     setIsLoadingModel(true);
 
-    // Fail closed: require real neural face landmarks before sampling any pixel!
     const modelReady = await trackerRef.current.ensureLoaded();
     setIsLoadingModel(false);
     if (!modelReady) {
       setError(
-        'Could not load the MediaPipe Face Landmarker model (internet connection required on first load). Scan blocked to prevent false readings.'
+        'Could not load the MediaPipe Face Landmarker model (internet required on first load). Scan blocked to prevent false readings.'
       );
       return;
     }
@@ -286,23 +291,23 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
           const nowMs = performance.now();
           const tSec = (nowMs - startMsRef.current) / 1000;
 
-          const fh = trackerRef.current.detectAndSample(v, c, nowMs);
+          const multi = trackerRef.current.detectAndSample(v, c, nowMs);
           let est: RppgEstimate;
 
-          if (!fh) {
-            drawForeheadOverlay(null, 0, v, mirrorFlag);
+          if (!multi) {
+            drawMultiRoiOverlay(null, v, mirrorFlag);
             est = engineRef.current.reportNoFace();
-            setFaceLocked(false);
+            setActiveZones(0);
           } else {
-            drawForeheadOverlay(fh.polygon, fh.skinPct, v, mirrorFlag);
-            setFaceLocked(fh.skinPct >= 40);
+            drawMultiRoiOverlay(multi.zones, v, mirrorFlag);
+            setActiveZones(multi.validZoneCount);
             est = engineRef.current.pushRoiStats(
               tSec,
-              fh.r,
-              fh.g,
-              fh.b,
-              fh.skinPct,
-              fh.brightness
+              multi.r,
+              multi.g,
+              multi.b,
+              multi.skinPct,
+              multi.brightness
             );
           }
 
@@ -335,9 +340,10 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       timestamp: Date.now(),
       heartRateBpm: estimate.heartRateBpm,
       breathingRateRpm: estimate.breathingRateRpm ?? 0,
+      hrvRmssdMs: estimate.hrvRmssdMs ?? 0,
       signalQualityPct: estimate.signalQualityPct,
       durationSec: Math.round(estimate.elapsedSec),
-      method: 'pos-rppg',
+      method: 'pos-chrom-multi-roi',
     });
     setSavedBanner(true);
     stopScan();
@@ -347,9 +353,9 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
   const progressPct = Math.min(100, Math.round((estimate.elapsedSec / SCAN_TARGET_SEC) * 100));
   const hintText =
     estimate.lightingHint === 'no_face'
-      ? 'No frontal face detected — look straight at the camera (ignores lips, nose, ears, blankets)'
+      ? 'No frontal face detected — look straight at camera (rejects blankets, ears, nose & lips)'
       : estimate.lightingHint === 'no_skin'
-      ? `Forehead covered or shadowed (${estimate.skinPct}% skin) — move hair aside`
+      ? `ROIs covered or shadowed (${estimate.skinPct}% skin) — improve lighting`
       : estimate.lightingHint === 'too_dark'
       ? 'Too dark — face a window or bright light'
       : estimate.lightingHint === 'too_bright'
@@ -357,17 +363,19 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       : estimate.lightingHint === 'too_much_motion'
       ? 'Too much movement — hold your head still'
       : estimate.lightingHint === 'ok'
-      ? 'Forehead pulse locked — stay still & breathe normally'
+      ? estimate.algorithmsAgree
+        ? 'POS + CHROM agreed & locked — breathe normally'
+        : 'Signal locked — refining POS + CHROM consensus'
       : estimate.lightingHint === 'calibrating'
-      ? 'Forehead locked — calibrating pulse signal (~7 seconds)…'
-      : 'Weak pulse signal — improve lighting and hold still';
+      ? `${activeZones}/3 skin zones locked — calibrating Butterworth pulse (~7s)…`
+      : 'Weak pulse signal — improve even lighting and hold still';
 
   const canSave =
     isScanning &&
     faceLocked &&
     estimate.heartRateBpm !== null &&
     estimate.signalQualityPct >= 35 &&
-    estimate.skinPct >= 40;
+    estimate.skinPct >= 35;
 
   const sortedHistory = [...vitals].sort((a, b) => b.timestamp - a.timestamp);
 
@@ -379,7 +387,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
             Contactless Vitals Scan
           </h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            <strong>MediaPipe Face Landmarker</strong> (478 points) locks strictly onto your forehead for <strong>POS rPPG</strong>
+            <strong>3-Zone Multi-ROI</strong> (Forehead + Cheeks) · <strong>POS + CHROM</strong> Fusion · Zero-Phase Butterworth · <strong>HRV</strong>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start">
@@ -391,7 +399,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
             }`}
           >
             <ScanFace className="h-3.5 w-3.5" />
-            {isScanning ? (faceLocked ? 'Forehead Locked' : 'No Face') : 'Face Guard On'}
+            {isScanning ? `${activeZones}/3 Zones` : '3-Zone Guard'}
           </span>
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-medium">
             <ShieldCheck className="h-3.5 w-3.5" />
@@ -414,7 +422,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-        {/* Camera + Live Forehead Polygon Overlay */}
+        {/* Camera + Multi-ROI Overlay */}
         <div className="xl:col-span-2 p-6 rounded-2xl bg-slate-900/75 border border-slate-800 space-y-5">
           <div className="relative w-full aspect-video max-h-80 rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 flex items-center justify-center">
             <video
@@ -442,10 +450,10 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
                   <>
                     <ScanFace className="h-9 w-9 text-cyan-400" />
                     <p className="text-sm text-slate-200 font-medium">
-                      Tracks your exact forehead polygon only
+                      Tracks Forehead + Left Cheek + Right Cheek simultaneously
                     </p>
                     <p className="text-xs text-slate-500">
-                      Automatically rejects blankets, walls, hands, ears, nose & lips
+                      Dual POS + CHROM fusion · Zero-phase Butterworth bandpass · Rejects lips, nose, ears & blankets
                     </p>
                   </>
                 )}
@@ -454,9 +462,9 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
             <canvas ref={sampleCanvasRef} width={160} height={120} className="hidden" />
           </div>
 
-          {/* Scan Progress + Status */}
+          {/* Scan Progress + Algorithm Telemetry */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs gap-2">
+            <div className="flex flex-wrap items-center justify-between text-xs gap-2">
               <span className={faceLocked || !isScanning ? 'text-slate-300' : 'text-rose-300 font-medium'}>
                 {isScanning ? hintText : 'Ready to scan'}
               </span>
@@ -467,46 +475,78 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
             </div>
             <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-rose-400 transition-all duration-200"
+                className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-emerald-400 to-rose-400 transition-all duration-200"
                 style={{ width: `${progressPct}%` }}
               />
             </div>
+
+            {isScanning && (estimate.posHrBpm !== null || estimate.chromHrBpm !== null) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
+                <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">
+                  POS: <strong className="text-cyan-300">{estimate.posHrBpm ?? '--'}</strong> BPM
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">
+                  CHROM: <strong className="text-indigo-300">{estimate.chromHrBpm ?? '--'}</strong> BPM
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded border ${
+                    estimate.algorithmsAgree
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                  }`}
+                >
+                  {estimate.algorithmsAgree ? 'Agreement ✓' : 'Stabilizing…'}
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Live Numbers */}
-          <div className="grid grid-cols-3 gap-3">
+          {/* Live Numbers (4 cards: HR, Breathing, HRV, SQI) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
-              <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-400">
+              <span className="inline-flex items-center gap-1 text-[11px] uppercase tracking-wider text-slate-400">
                 <HeartPulse className="h-3.5 w-3.5 text-rose-400" /> Heart Rate
               </span>
-              <div className="mt-1.5 flex items-baseline gap-1.5">
+              <div className="mt-1.5 flex items-baseline gap-1">
                 <span className="text-3xl font-bold text-white tabular-nums">
                   {estimate.heartRateBpm ?? '--'}
                 </span>
-                <span className="text-xs text-slate-400">BPM</span>
+                <span className="text-[11px] text-slate-400">BPM</span>
               </div>
             </div>
 
             <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
-              <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-400">
+              <span className="inline-flex items-center gap-1 text-[11px] uppercase tracking-wider text-slate-400">
                 <Wind className="h-3.5 w-3.5 text-sky-400" /> Breathing
               </span>
-              <div className="mt-1.5 flex items-baseline gap-1.5">
+              <div className="mt-1.5 flex items-baseline gap-1">
                 <span className="text-3xl font-bold text-white tabular-nums">
                   {estimate.breathingRateRpm ?? '--'}
                 </span>
-                <span className="text-xs text-slate-400">RPM</span>
+                <span className="text-[11px] text-slate-400">RPM</span>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
+              <span className="inline-flex items-center gap-1 text-[11px] uppercase tracking-wider text-slate-400">
+                <Activity className="h-3.5 w-3.5 text-purple-400" /> HRV
+              </span>
+              <div className="mt-1.5 flex items-baseline gap-1">
+                <span className="text-3xl font-bold text-white tabular-nums">
+                  {estimate.hrvRmssdMs ?? '--'}
+                </span>
+                <span className="text-[11px] text-slate-400">ms</span>
               </div>
             </div>
 
             <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800">
               <span className="text-[11px] uppercase tracking-wider text-slate-400">
-                Signal Quality
+                Quality (SQI)
               </span>
-              <div className="mt-1.5 flex items-baseline gap-1.5">
+              <div className="mt-1.5 flex items-baseline gap-1">
                 <span
                   className={`text-3xl font-bold tabular-nums ${
-                    estimate.signalQualityPct >= 50
+                    estimate.signalQualityPct >= 55
                       ? 'text-emerald-400'
                       : estimate.signalQualityPct >= 35
                       ? 'text-amber-300'
@@ -515,7 +555,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
                 >
                   {estimate.signalQualityPct}
                 </span>
-                <span className="text-xs text-slate-400">%</span>
+                <span className="text-[11px] text-slate-400">%</span>
               </div>
             </div>
           </div>
@@ -523,7 +563,9 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
           {/* Waveforms */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <p className="text-[11px] text-slate-400 mb-1">Forehead Blood Volume Pulse (POS rPPG)</p>
+              <p className="text-[11px] text-slate-400 mb-1">
+                Fused Blood Volume Pulse (Butterworth 0.75–3.0 Hz)
+              </p>
               <canvas
                 ref={pulseCanvasRef}
                 width={360}
@@ -532,7 +574,9 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
               />
             </div>
             <div>
-              <p className="text-[11px] text-slate-400 mb-1">Respiratory Baseline Wave (~10s+)</p>
+              <p className="text-[11px] text-slate-400 mb-1">
+                Respiratory Wave (Butterworth 0.13–0.48 Hz)
+              </p>
               <canvas
                 ref={breathCanvasRef}
                 width={360}
@@ -623,7 +667,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
           <h3 className="text-sm font-semibold text-white">Saved Vitals History</h3>
           {sortedHistory.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center leading-relaxed">
-              No camera scans saved yet. Look straight at the camera until the green forehead polygon locks on, stay still for ~15–25s, and save.
+              No scans saved yet. Hold still until all 3 green zones (<code>FH</code>, <code>LC</code>, <code>RC</code>) lock and POS + CHROM agree, then save.
             </p>
           ) : (
             sortedHistory.slice(0, 8).map((v) => (
@@ -647,7 +691,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
                     SQI {v.signalQualityPct}%
                   </span>
                 </div>
-                <div className="flex items-center gap-4 text-xs text-slate-300">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
                   <span>
                     <strong className="text-rose-300">{v.heartRateBpm}</strong> BPM
                   </span>
@@ -657,7 +701,12 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
                     </strong>{' '}
                     RPM
                   </span>
-                  <span className="text-[10px] text-slate-500">{v.durationSec}s scan</span>
+                  <span>
+                    <strong className="text-purple-300">
+                      {v.hrvRmssdMs && v.hrvRmssdMs > 0 ? `${v.hrvRmssdMs} ms` : '--'}
+                    </strong>{' '}
+                    HRV
+                  </span>
                 </div>
               </div>
             ))
@@ -666,7 +715,7 @@ export function VitalsScanView({ vitals, onSaveReading }: VitalsScanViewProps) {
       </div>
 
       <p className="text-[11px] text-slate-500 leading-relaxed">
-        *Privacy & prototype note:* Uses Google’s <strong>MediaPipe Face Landmarker</strong> (478 points) in WebAssembly strictly on-device to isolate the forehead polygon, plus <strong>POS rPPG</strong> (Wang et al. 2017). Zero video bytes leave your device. Not a certified medical device.
+        *Research foundation:* Pipeline modeled on <code>phuselab/pyVHR</code> &amp; <code>ubicomplab/rPPG-Toolbox</code> — 3-zone MediaPipe Face Landmarker (Forehead + Left/Right Cheeks), dual <strong>POS</strong> (Wang et al., 2017) + <strong>CHROM</strong> (de Haan &amp; Jeanne, 2013) cross-spectrum fusion, zero-phase Butterworth bandpass filtering, parabolic sub-bin DFT, and RMSSD HRV. 0 video bytes leave your device. Not a certified medical device.
       </p>
     </div>
   );
