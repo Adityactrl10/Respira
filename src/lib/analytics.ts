@@ -1,7 +1,6 @@
 import type {
   ActionPlanStatus,
   ActionZone,
-  BlowTestReading,
   CheckInEntry,
   CoughBout,
   CoughEvent,
@@ -908,17 +907,4 @@ export function computeInhalerReliefStats(
     reductionPct,
     avgQuietMin,
   };
-}
-
-/**
- * Computes the user's personal acoustic airflow baseline from starred baseline blow tests
- * (or the strongest clean effort if none are explicitly starred yet).
- */
-export function computeBlowBaselineScore(blowTests: BlowTestReading[]): number | null {
-  if (blowTests.length === 0) return null;
-  const starred = blowTests.filter((b) => b.isBaseline);
-  if (starred.length > 0) {
-    return starred.reduce((s, b) => s + b.airflowScore, 0) / starred.length;
-  }
-  return Math.max(...blowTests.map((b) => b.airflowScore));
 }

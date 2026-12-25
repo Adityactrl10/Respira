@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BlowTestView } from './components/BlowTestView';
 import { CheckInView } from './components/CheckInView';
 import { InhalerLogView } from './components/InhalerLogView';
 import { LiveTrackerView } from './components/LiveTrackerView';
@@ -22,7 +21,6 @@ import { clearAllLocalData, loadState, saveState, type RespiraState } from './li
 import { loadVoiceEnabled, saveVoiceEnabled } from './lib/voice';
 import type {
   AirQualityForecast,
-  BlowTestReading,
   CheckInEntry,
   CoughEvent,
   InhalerLog,
@@ -35,7 +33,7 @@ import type {
 export default function App() {
   const [state, setState] = useState<RespiraState>(() => loadState());
   const [activeTab, setActiveTab] = useState<NavTab>('summary');
-  const [careSubTab, setCareSubTab] = useState<'blow' | 'inhaler' | 'checkin'>('blow');
+  const [careSubTab, setCareSubTab] = useState<'inhaler' | 'checkin'>('inhaler');
   const [isFetchingAqi, setIsFetchingAqi] = useState(false);
   const [aqiError, setAqiError] = useState<string | null>(null);
   const [forecast, setForecast] = useState<AirQualityForecast | null>(null);
@@ -113,21 +111,6 @@ export default function App() {
 
   const handleRemovePeakFlow = useCallback((id: string) => {
     setState((prev) => ({ ...prev, peakFlows: prev.peakFlows.filter((p) => p.id !== id) }));
-  }, []);
-
-  const handleAddBlowTest = useCallback((reading: BlowTestReading) => {
-    setState((prev) => ({ ...prev, blowTests: [...prev.blowTests, reading] }));
-  }, []);
-
-  const handleSetBlowBaseline = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      blowTests: prev.blowTests.map((b) => ({ ...b, isBaseline: b.id === id })),
-    }));
-  }, []);
-
-  const handleRemoveBlowTest = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, blowTests: prev.blowTests.filter((b) => b.id !== id) }));
   }, []);
 
   const handleSaveProfile = useCallback((profile: PatientProfile) => {
@@ -317,17 +300,6 @@ export default function App() {
               <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setCareSubTab('blow')}
-                  className={`px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    careSubTab === 'blow'
-                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/30'
-                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                  }`}
-                >
-                  Blow Test (Airflow)
-                </button>
-                <button
-                  type="button"
                   onClick={() => setCareSubTab('inhaler')}
                   className={`px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
                     careSubTab === 'inhaler'
@@ -349,14 +321,7 @@ export default function App() {
                   Weekly Check-In (ACT)
                 </button>
               </div>
-              {careSubTab === 'blow' ? (
-                <BlowTestView
-                  blowTests={state.blowTests}
-                  onAddBlowTest={handleAddBlowTest}
-                  onSetBaseline={handleSetBlowBaseline}
-                  onRemoveBlowTest={handleRemoveBlowTest}
-                />
-              ) : careSubTab === 'inhaler' ? (
+              {careSubTab === 'inhaler' ? (
                 <InhalerLogView
                   events={state.events}
                   profile={state.profile}

@@ -87,26 +87,6 @@ export interface AirQualityForecast {
   worstWindow?: OutdoorWindow;
 }
 
-export interface BlowTestReading {
-  id: string;
-  timestamp: number;
-  /** Forced exhalation duration in seconds */
-  durationSec: number;
-  /** Normalized peak broadband airflow energy score (0–100 relative) */
-  peakEnergy: number;
-  /** Airflow composite force index (duration × peak energy, arbitrary relative units) */
-  airflowScore: number;
-  /** High-band vs wheeze-band ratio (0–100%; higher = smoother broadband blow) */
-  wheezeRatioPct: number;
-  /** Decay smoothness index (0–100) */
-  decayIndex: number;
-  /** Relative % compared to user's personal baseline (100 = matches baseline) */
-  relativePct: number | null;
-  /** User marked this as their healthy personal baseline blow */
-  isBaseline: boolean;
-  notes: string;
-}
-
 export interface InhalerReliefStats {
   pairedDoses: number;
   totalRescueDoses: number;
