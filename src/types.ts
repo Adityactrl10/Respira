@@ -134,8 +134,29 @@ export interface LiveClassification {
   engineMode: 'yamnet' | 'heuristic';
   /** True when short cough impulse + ML probability combined to confirm detection */
   burstConfirmed: boolean;
+  /** Compact acoustic signature of the loudest recent burst frame (0 audio stored) */
+  peakSignature?: CoughSignature;
   topRawClasses: RawAudioPrediction[];
   timestamp: number;
+}
+
+export interface CoughSignature {
+  /** L2-normalized 16-band log-spaced spectral energy profile (150–6000 Hz) */
+  bands16: number[];
+  centroidHz: number;
+  spreadHz: number;
+  zcr: number;
+  peakRms: number;
+}
+
+export interface CoughVoiceprint {
+  bands16: number[];
+  meanCentroidHz: number;
+  meanSpreadHz: number;
+  meanZcr: number;
+  meanPeakRms: number;
+  samples: number;
+  updatedAt: number;
 }
 
 export interface PatientProfile {

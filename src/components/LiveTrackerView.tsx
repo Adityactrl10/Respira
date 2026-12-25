@@ -14,11 +14,20 @@ import {
 } from 'lucide-react';
 import { RespiraAudioEngine } from '../lib/audioEngine';
 import { BOUT_GAP_MS } from '../lib/analytics';
+import {
+  buildCoughProfile,
+  evaluateCoughOwner,
+  loadCoughVoiceprints,
+  saveCoughVoiceprints,
+} from '../lib/coughFingerprint';
 import { Esp32SentinelPanel } from './Esp32SentinelPanel';
+import { OwnerGuardCard } from './OwnerGuardCard';
 import type { Esp32CoughEvent } from '../lib/esp32Serial';
 import type {
   AudioEngineStatus,
   CoughEvent,
+  CoughSignature,
+  CoughVoiceprint,
   LiveClassification,
   SoundLabel,
 } from '../types';
@@ -68,12 +77,21 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   const lastCoughTriggerRef = useRef<number>(0);
   const lastSecondaryLogRef = useRef<number>(0);
   const lastUiSyncRef = useRef<number>(0);
+  const recentRoomSnrRef = useRef<{ snr: number; ts: number }>({ snr: 1, ts: 0 });
+  const enrollBufferRef = useRef<CoughSignature[]>([]);
 
   const [isListening, setIsListening] = useState(false);
   const [espConnected, setEspConnected] = useState(false);
   const [engineStatus, setEngineStatus] = useState<AudioEngineStatus>('idle');
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 2-person Owner-Only Cough Filter state
+  const [savedPrints, setSavedPrints] = useState(() => loadCoughVoiceprints());
+  const [enrollTarget, setEnrollTarget] = useState<'mine' | 'other' | null>(null);
+  const [enrollProgress, setEnrollProgress] = useState(0);
+  const [strictnessPct, setStrictnessPct] = useState(68);
+  const [proximityCutoffDb, setProximityCutoffDb] = useState(-7);
+  const [filteredOthersCount, setFilteredOthersCount] = useState(0);
   // Lower default (22%) matches real laptop/phone room-mic scores & catches softer single coughs
   const [threshold, setThreshold] = useState(0.22);
   const [micGain, setMicGain] = useState(2.2);
@@ -92,6 +110,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       confidence: number;
       engine: 'YAMNet' | 'ESP32' | 'Fallback';
       confirmed: boolean | undefined;
+      blockedOther?: boolean;
     }>
   >([]);
   const [classification, setClassification] = useState<LiveClassification>({
@@ -110,8 +129,20 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
 
   const thresholdRef = useRef(threshold);
   const cooldownRef = useRef(cooldownMs);
+  const myProfileRef = useRef<CoughVoiceprint | null>(savedPrints.mine);
+  const otherProfileRef = useRef<CoughVoiceprint | null>(savedPrints.other);
+  const enrollTargetRef = useRef<'mine' | 'other' | null>(enrollTarget);
+  const strictnessRef = useRef(strictnessPct);
+  const proximityRef = useRef(proximityCutoffDb);
+  const isListeningRef = useRef(isListening);
   thresholdRef.current = threshold;
   cooldownRef.current = cooldownMs;
+  myProfileRef.current = savedPrints.mine;
+  otherProfileRef.current = savedPrints.other;
+  enrollTargetRef.current = enrollTarget;
+  strictnessRef.current = strictnessPct;
+  proximityRef.current = proximityCutoffDb;
+  isListeningRef.current = isListening;
 
   useEffect(() => {
     engineRef.current?.setMicGain(micGain);
@@ -168,7 +199,8 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
     label: string,
     confidence: number,
     engineMode: 'yamnet' | 'esp32' | 'heuristic',
-    eventId = ''
+    eventId = '',
+    blockedOther = false
   ) => {
     const now = Date.now();
     setLiveLog((prev) => [
@@ -189,6 +221,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
             ? 'YAMNet'
             : 'Fallback',
         confirmed: undefined,
+        blockedOther,
       },
       ...prev.slice(0, 14),
     ]);
@@ -196,6 +229,25 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
 
   const handleEsp32Cough = (ev: Esp32CoughEvent) => {
     const now = Date.now();
+
+    // Dual-Mic Cross-Check: if laptop/room mic AND ESP32 collar mic are both live,
+    // reject when the room mic spiked significantly louder than the worn ESP32 mic!
+    if (
+      isListeningRef.current &&
+      now - recentRoomSnrRef.current.ts <= 1200 &&
+      recentRoomSnrRef.current.snr > ev.snr * 1.35
+    ) {
+      setFilteredOthersCount((c) => c + 1);
+      pushLog(
+        `Other person blocked (Room ${recentRoomSnrRef.current.snr.toFixed(1)}× > Collar ${ev.snr.toFixed(1)}×)`,
+        ev.confidence,
+        'esp32',
+        '',
+        true
+      );
+      return;
+    }
+
     const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
     lastCoughTimeRef.current = now;
     setSessionCoughs((c) => c + 1);
@@ -223,11 +275,99 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
     );
   };
 
+  const handleStartEnroll = (target: 'mine' | 'other') => {
+    enrollBufferRef.current = [];
+    setEnrollProgress(0);
+    setEnrollTarget(target);
+    if (!isListening && engineStatus === 'idle') {
+      void toggleMic();
+    }
+  };
+
+  const handleCancelEnroll = () => {
+    enrollBufferRef.current = [];
+    setEnrollProgress(0);
+    setEnrollTarget(null);
+  };
+
+  const handleClearProfiles = () => {
+    const empty = { mine: null, other: null };
+    setSavedPrints(empty);
+    saveCoughVoiceprints(empty);
+    setFilteredOthersCount(0);
+  };
+
+  const handleOverrideMine = (logId: string, confidencePct: number) => {
+    const now = Date.now();
+    const eventId = `override-${now}-${Math.random().toString(36).slice(2, 6)}`;
+    onRecordEvent({
+      id: eventId,
+      timestamp: now,
+      confidence: Math.max(0.25, confidencePct / 100),
+      source: 'live',
+      label: 'cough',
+    });
+    setSessionCoughs((c) => c + 1);
+    setFilteredOthersCount((f) => Math.max(0, f - 1));
+    setLiveLog((prev) =>
+      prev.map((item) =>
+        item.id === logId
+          ? { ...item, eventId, blockedOther: false, confirmed: true, label: 'Cough (marked Mine)' }
+          : item
+      )
+    );
+  };
+
   const registerCough = (
     confidence: number,
     engineMode: 'yamnet' | 'heuristic',
-    viaBurst: boolean
+    viaBurst: boolean,
+    sig?: CoughSignature
   ) => {
+    // Handle voiceprint enrollment capture first
+    if (enrollTargetRef.current && sig) {
+      const target = enrollTargetRef.current;
+      const needed = target === 'mine' ? 3 : 2;
+      enrollBufferRef.current = [...enrollBufferRef.current, sig];
+      const count = enrollBufferRef.current.length;
+      setEnrollProgress(count);
+      pushLog(
+        target === 'mine' ? `Enrolled YOUR cough (${count}/${needed})` : `Enrolled OTHER cough (${count}/${needed})`,
+        confidence,
+        engineMode
+      );
+      if (count >= needed) {
+        const built = buildCoughProfile(enrollBufferRef.current);
+        if (built) {
+          const nextPair =
+            target === 'mine'
+              ? { ...savedPrints, mine: built }
+              : { ...savedPrints, other: built };
+          setSavedPrints(nextPair);
+          saveCoughVoiceprints(nextPair);
+        }
+        enrollBufferRef.current = [];
+        setEnrollProgress(0);
+        setEnrollTarget(null);
+      }
+      return;
+    }
+
+    // Apply 2-Person Owner Attribution (voiceprint + proximity + optional partner reject!)
+    const match = evaluateCoughOwner(
+      sig,
+      myProfileRef.current,
+      otherProfileRef.current,
+      strictnessRef.current,
+      proximityRef.current
+    );
+
+    if (!match.isOwner) {
+      setFilteredOthersCount((c) => c + 1);
+      pushLog(`OTHER blocked · ${match.reason}`, confidence, engineMode, '', true);
+      return;
+    }
+
     const now = Date.now();
     const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
     lastCoughTimeRef.current = now;
@@ -246,8 +386,8 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       label: 'cough',
     });
 
-    const tag = viaBurst ? 'Cough (burst+ML)' : 'Cough logged';
-    pushLog(isNewBout ? `${tag} · new bout` : `${tag} · same bout`, confidence, engineMode, eventId);
+    const ownerTag = myProfileRef.current ? `YOU ${match.ownerScorePct}%` : viaBurst ? 'Cough (burst+ML)' : 'Cough logged';
+    pushLog(isNewBout ? `${ownerTag} · new bout` : `${ownerTag} · same bout`, confidence, engineMode, eventId);
   };
 
   const toggleMic = async () => {
@@ -276,6 +416,9 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
 
           // Throttle React state updates to ~8 fps (120ms) so UI never lags!
           const now = Date.now();
+          if (cls.snr > recentRoomSnrRef.current.snr || now - recentRoomSnrRef.current.ts > 1200) {
+            recentRoomSnrRef.current = { snr: cls.snr, ts: now };
+          }
           if (now - lastUiSyncRef.current >= 120) {
             lastUiSyncRef.current = now;
             setClassification(cls);
@@ -287,7 +430,8 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
             registerCough(
               coughScore,
               cls.engineMode,
-              cls.burstConfirmed && coughScore < thresholdRef.current
+              cls.burstConfirmed && coughScore < thresholdRef.current,
+              cls.peakSignature
             );
           } else if (
             now - lastSecondaryLogRef.current >= 2200 &&
@@ -396,6 +540,23 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       <Esp32SentinelPanel
         onCoughDetected={handleEsp32Cough}
         onConnectionChange={setEspConnected}
+      />
+
+      <OwnerGuardCard
+        myProfile={savedPrints.mine}
+        otherProfile={savedPrints.other}
+        enrollTarget={enrollTarget}
+        enrollProgress={enrollProgress}
+        enrollNeeded={enrollTarget === 'other' ? 2 : 3}
+        strictnessPct={strictnessPct}
+        proximityCutoffDb={proximityCutoffDb}
+        filteredCount={filteredOthersCount}
+        espDualMicActive={espConnected && isListening}
+        onStartEnroll={handleStartEnroll}
+        onCancelEnroll={handleCancelEnroll}
+        onClearProfiles={handleClearProfiles}
+        onStrictnessChange={setStrictnessPct}
+        onProximityChange={setProximityCutoffDb}
       />
 
       {error && (
@@ -603,22 +764,36 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
               liveLog.map((item) => (
                 <div
                   key={item.id}
-                  className={`flex items-center justify-between text-xs px-3 py-2 rounded-lg border ${
-                    item.confirmed === false
+                  className={`flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-lg border ${
+                    item.blockedOther
+                      ? 'bg-amber-500/10 border-amber-500/30 opacity-80'
+                      : item.confirmed === false
                       ? 'bg-slate-800/30 border-slate-700/50 opacity-50'
                       : item.confirmed === true
                       ? 'bg-emerald-500/10 border-emerald-500/25'
                       : 'bg-slate-800/50 border-slate-800'
                   }`}
                 >
-                  <div>
-                    <span className="text-slate-200 font-medium">{item.label}</span>
+                  <div className="min-w-0">
+                    <span className={`font-medium block truncate ${item.blockedOther ? 'text-amber-200' : 'text-slate-200'}`}>
+                      {item.label}
+                    </span>
                     <span className="block text-[10px] text-slate-500 font-mono">
                       {item.time} · {item.engine}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
                     <span className="font-mono text-cyan-300">{item.confidence}%</span>
+                    {item.blockedOther && (
+                      <button
+                        type="button"
+                        onClick={() => handleOverrideMine(item.id, item.confidence)}
+                        title="Override — count this cough as mine"
+                        className="text-[10px] text-emerald-300 font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 cursor-pointer hover:bg-emerald-500/25 transition"
+                      >
+                        Mine?
+                      </button>
+                    )}
                     {item.eventId && item.confirmed === undefined && (
                       <div className="flex items-center gap-1">
                         <button

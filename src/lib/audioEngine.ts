@@ -1,6 +1,8 @@
 import { AudioClassifier, FilesetResolver, type Category } from '@mediapipe/tasks-audio';
+import { extractCoughSignature } from './coughFingerprint';
 import type {
   AudioEngineStatus,
+  CoughSignature,
   LiveClassification,
   RawAudioPrediction,
   SoundLabel,
@@ -195,6 +197,9 @@ export class RespiraAudioEngine {
   private peakBurstExpiry = 0;
   private recentCoughPeak = 0;
   private recentCoughExpiry = 0;
+  private recentPeakSig: CoughSignature | undefined = undefined;
+  private recentPeakSigRms = 0;
+  private recentPeakSigExpiry = 0;
 
   private latestClassification: LiveClassification = {
     label: 'silence',
@@ -356,6 +361,10 @@ export class RespiraAudioEngine {
             coughBandBurst
           );
 
+          if (now < this.recentPeakSigExpiry && this.recentPeakSig) {
+            cls.peakSignature = this.recentPeakSig;
+          }
+
           if (cls.probabilities.cough >= 0.12) {
             this.recentCoughPeak = cls.probabilities.cough;
             this.recentCoughExpiry = now + 550;
@@ -382,9 +391,32 @@ export class RespiraAudioEngine {
         this.audioCtx.sampleRate
       );
 
-      // Fast <0.1ms acoustic burst tracker for crisp dry single coughs
+      const nowMs = Date.now();
+      // Reset peak burst signature after 950ms so each cough captures its own loudest frame
+      if (nowMs >= this.recentPeakSigExpiry) {
+        this.recentPeakSigRms = 0;
+      }
+
+      // Fast <0.1ms acoustic burst tracker + peak signature capture for 2-person attribution
       const totalBand = Math.max(0.001, stats.lowBand + stats.coughBand + stats.highBand);
       const coughRatio = stats.coughBand / totalBand;
+      if (
+        stats.snr >= 2.1 &&
+        stats.rms >= this.recentPeakSigRms &&
+        coughRatio >= 0.25 &&
+        stats.centroidHz >= 250 &&
+        stats.centroidHz <= 4200
+      ) {
+        this.recentPeakSig = extractCoughSignature(
+          this.timeData,
+          this.freqData,
+          this.audioCtx.sampleRate,
+          stats.rms
+        );
+        this.recentPeakSigRms = stats.rms;
+        this.recentPeakSigExpiry = nowMs + 950;
+      }
+
       if (
         stats.snr >= 2.3 &&
         stats.attack >= Math.max(0.012, stats.floor * 2.1) &&
@@ -392,11 +424,15 @@ export class RespiraAudioEngine {
         stats.centroidHz >= 320 &&
         stats.centroidHz <= 3800
       ) {
-        this.peakBurstExpiry = Date.now() + 700;
+        this.peakBurstExpiry = nowMs + 700;
       }
 
       if (this.engineMode === 'heuristic') {
-        this.latestClassification = this.classifyHeuristic(stats);
+        const hCls = this.classifyHeuristic(stats);
+        if (nowMs < this.recentPeakSigExpiry && this.recentPeakSig) {
+          hCls.peakSignature = this.recentPeakSig;
+        }
+        this.latestClassification = hCls;
       } else {
         this.latestClassification = {
           ...this.latestClassification,
@@ -404,7 +440,9 @@ export class RespiraAudioEngine {
           inputLevel: Math.min(1, stats.rms * 6.5 * Math.min(2, this.micGain * 0.6)),
           snr: Math.round(stats.snr * 10) / 10,
           centroidHz: Math.round(stats.centroidHz),
-          timestamp: Date.now(),
+          peakSignature:
+            nowMs < this.recentPeakSigExpiry ? this.recentPeakSig : this.latestClassification.peakSignature,
+          timestamp: nowMs,
         };
       }
 
