@@ -67,14 +67,6 @@ export interface DailyAirQuality {
   cityLabel: string;
 }
 
-export interface OutdoorWindow {
-  startIso: string;
-  endIso: string;
-  avgPm25: number;
-  avgAqi: number;
-  avgHumidity: number;
-}
-
 export interface AirQualityForecast {
   cityLabel: string;
   peakPm25: number;
@@ -83,8 +75,6 @@ export interface AirQualityForecast {
   avgHumidity: number;
   riskLevel: 'Low' | 'Moderate' | 'High';
   fetchedAt: number;
-  bestWindow?: OutdoorWindow;
-  worstWindow?: OutdoorWindow;
 }
 
 export interface InhalerReliefStats {

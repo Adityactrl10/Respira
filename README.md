@@ -28,7 +28,6 @@ Built as a cross-platform web app so patients and judges can run it directly in 
   - Live air quality & weather lookup powered by [Open-Meteo](https://open-meteo.com/) (free, no API key needed) with Pearson correlation (`r`).
 - **1-Page Printable Doctor Brief (SOAP-style) + HL7 FHIR R4 Export:** Clean PDF-ready clinical summary (`window.print()`), 30-day CSV export, and one-click interoperable **HL7 FHIR R4 JSON Bundle** (`Patient`, LOINC-coded `Observation`s, `MedicationStatement`s, and `QuestionnaireResponse`).
 - **Clinical Asthma Action Plan (`Green / Yellow / Red` Zones) & `ACT` Score:** Maps flare risk, peak expiratory flow (`PEF` L/min vs. personal best), check-in burden, and rescue-inhaler frequency into clear step-by-step zone actions with a 1-tap emergency contact call button.
-- **Safe Outdoor Window Optimizer & 48-Hour Pollution Forecast:** Scans the next 24h Open-Meteo hourly forecast to pinpoint the **best** and **worst** 2-hour outdoor windows for breathing before PM2.5 spikes hit.
 - **Bilingual UI (English ↔ Hindi):** One-tap `EN | हिं` toggle for navigation, Action Plan zones, Summary cards, and SCG/Finger Pulse voice cues.
 
 ---
