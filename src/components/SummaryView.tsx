@@ -196,37 +196,71 @@ export function SummaryView({
         </ul>
       </div>
 
-      {/* 48-Hour Predictive Pollution Warning */}
-      {forecast && forecast.riskLevel !== 'Low' && (
-        <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-400/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <CloudFog className="h-5 w-5 text-indigo-300 mt-0.5 shrink-0" />
-            <div>
-              <p className="text-sm font-semibold text-white">
-                48-Hour Air Trigger Forecast: {forecast.riskLevel} Risk (Peak PM2.5 {forecast.peakPm25} µg/m³)
-              </p>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Worst window expected around{' '}
-                <strong>
-                  {new Date(forecast.peakTimeIso).toLocaleString([], {
-                    weekday: 'short',
+      {/* Safe Outdoor Window Optimizer + 48-Hour Predictive Pollution Warning */}
+      {forecast && (forecast.bestWindow || forecast.riskLevel !== 'Low') && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {forecast.bestWindow && (
+            <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  Best Outdoor Window (Next 24h)
+                </p>
+                <p className="text-sm font-semibold text-white mt-0.5">
+                  {new Date(forecast.bestWindow.startIso).toLocaleTimeString([], {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}{' '}
+                  –{' '}
+                  {new Date(forecast.bestWindow.endIso).toLocaleTimeString([], {
                     hour: 'numeric',
                     minute: '2-digit',
                   })}
-                </strong>{' '}
-                in {forecast.cityLabel} (AQI {forecast.peakAqi} · Avg humidity {forecast.avgHumidity}%). Carry your rescue inhaler &amp; close windows ahead of time.
-              </p>
+                </p>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Avg PM2.5 <strong>{forecast.bestWindow.avgPm25} µg/m³</strong> · AQI{' '}
+                  {forecast.bestWindow.avgAqi} · Humidity {forecast.bestWindow.avgHumidity}% in{' '}
+                  {forecast.cityLabel}
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  document.getElementById('trends-section')?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-slate-900/70 border border-slate-700 text-slate-100 hover:bg-slate-800 cursor-pointer"
+              >
+                Trends
+                <ArrowRight className="h-3 w-3" />
+              </button>
             </div>
-          </div>
-          <button
-            onClick={() => {
-              document.getElementById('trends-section')?.scrollIntoView({ behavior: 'smooth' });
-            }}
-            className="shrink-0 inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-700 text-slate-100 hover:bg-slate-800 cursor-pointer"
-          >
-            Trends
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
+          )}
+
+          {forecast.worstWindow && (
+            <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-400/30 flex items-start gap-3">
+              <CloudFog className="h-5 w-5 text-indigo-300 mt-0.5 shrink-0" />
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-indigo-300">
+                  {forecast.riskLevel !== 'Low'
+                    ? `Avoid Outdoor Exposure · ${forecast.riskLevel} Risk`
+                    : 'Highest PM2.5 Window (Next 24h)'}
+                </p>
+                <p className="text-sm font-semibold text-white mt-0.5">
+                  {new Date(forecast.worstWindow.startIso).toLocaleTimeString([], {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}{' '}
+                  –{' '}
+                  {new Date(forecast.worstWindow.endIso).toLocaleTimeString([], {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}{' '}
+                  (PM2.5 {forecast.worstWindow.avgPm25} µg/m³)
+                </p>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  AQI {forecast.worstWindow.avgAqi} · Humidity {forecast.worstWindow.avgHumidity}% — keep windows shut &amp; carry rescue inhaler.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -1,4 +1,5 @@
 import type {
+  BlowTestReading,
   CheckInEntry,
   CoughEvent,
   DailyAirQuality,
@@ -27,6 +28,7 @@ const STORAGE_KEYS = {
   profile: 'respira.v3.profile',
   inhalerLogs: 'respira.v3.inhalerLogs',
   peakFlows: 'respira.v3.peakFlows',
+  blowTests: 'respira.v3.blowTests',
 } as const;
 
 export interface RespiraState {
@@ -37,6 +39,7 @@ export interface RespiraState {
   profile: PatientProfile;
   inhalerLogs: InhalerLog[];
   peakFlows: PeakFlowReading[];
+  blowTests: BlowTestReading[];
 }
 
 function safeParse<T>(raw: string | null): T | null {
@@ -67,6 +70,7 @@ export function loadState(): RespiraState {
   const savedProfile = safeParse<PatientProfile>(localStorage.getItem(STORAGE_KEYS.profile));
   const savedInhalerLogs = safeParse<InhalerLog[]>(localStorage.getItem(STORAGE_KEYS.inhalerLogs));
   const savedPeakFlows = safeParse<PeakFlowReading[]>(localStorage.getItem(STORAGE_KEYS.peakFlows));
+  const savedBlowTests = safeParse<BlowTestReading[]>(localStorage.getItem(STORAGE_KEYS.blowTests));
 
   const initial: RespiraState = {
     events: savedEvents ?? [],
@@ -76,6 +80,7 @@ export function loadState(): RespiraState {
     profile: { ...DEFAULT_PROFILE, ...(savedProfile ?? {}) },
     inhalerLogs: savedInhalerLogs ?? [],
     peakFlows: savedPeakFlows ?? [],
+    blowTests: savedBlowTests ?? [],
   };
   saveState(initial);
   return initial;
@@ -90,6 +95,7 @@ export function saveState(state: RespiraState): void {
     localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(state.profile));
     localStorage.setItem(STORAGE_KEYS.inhalerLogs, JSON.stringify(state.inhalerLogs));
     localStorage.setItem(STORAGE_KEYS.peakFlows, JSON.stringify(state.peakFlows));
+    localStorage.setItem(STORAGE_KEYS.blowTests, JSON.stringify(state.blowTests));
   } catch {
     // Ignore storage quota errors in private browsing
   }
@@ -104,6 +110,7 @@ export function clearAllLocalData(profile: PatientProfile): RespiraState {
     profile,
     inhalerLogs: [],
     peakFlows: [],
+    blowTests: [],
   };
   saveState(next);
   return next;

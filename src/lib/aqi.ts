@@ -208,9 +208,8 @@ export async function fetchAirQualityForecast48h(
     const times = aqJson.hourly?.time ?? [];
     const pm25s = aqJson.hourly?.pm2_5 ?? [];
     const aqis = aqJson.hourly?.us_aqi ?? [];
-    const humids = (wxJson.hourly?.relative_humidity_2m ?? []).filter(
-      (v): v is number => typeof v === 'number'
-    );
+    const humidsRaw = wxJson.hourly?.relative_humidity_2m ?? [];
+    const humids = humidsRaw.filter((v): v is number => typeof v === 'number');
 
     if (times.length === 0) return null;
 
@@ -224,6 +223,43 @@ export async function fetchAirQualityForecast48h(
         peakPm25 = p;
         peakAqi = a;
         peakTimeIso = times[i];
+      }
+    }
+
+    // Safe Outdoor Window Optimizer: scan 2-hour sliding windows across next 24h
+    const scanLen = Math.min(24, times.length - 1);
+    let bestScore = Infinity;
+    let worstScore = -Infinity;
+    let bestWindow: AirQualityForecast['bestWindow'];
+    let worstWindow: AirQualityForecast['worstWindow'];
+
+    for (let i = 0; i < scanLen - 1; i++) {
+      const p0 = pm25s[i];
+      const p1 = pm25s[i + 1];
+      if (typeof p0 !== 'number' || typeof p1 !== 'number') continue;
+      const avgPm = (p0 + p1) / 2;
+      const avgAqiVal = ((aqis[i] ?? 0) + (aqis[i + 1] ?? 0)) / 2;
+      const h0 = typeof humidsRaw[i] === 'number' ? (humidsRaw[i] as number) : 50;
+      const h1 = typeof humidsRaw[i + 1] === 'number' ? (humidsRaw[i + 1] as number) : 50;
+      const avgH = (h0 + h1) / 2;
+      // Mild penalty for very dry (<25%) or very muggy (>85%) air that irritates airways
+      const humPenalty = avgH < 25 ? (25 - avgH) * 0.25 : avgH > 85 ? (avgH - 85) * 0.3 : 0;
+      const score = avgPm + humPenalty;
+
+      const win = {
+        startIso: times[i],
+        endIso: times[i + 2] ?? times[i + 1],
+        avgPm25: Math.round(avgPm * 10) / 10,
+        avgAqi: Math.round(avgAqiVal),
+        avgHumidity: Math.round(avgH),
+      };
+      if (score < bestScore) {
+        bestScore = score;
+        bestWindow = win;
+      }
+      if (score > worstScore) {
+        worstScore = score;
+        worstWindow = win;
       }
     }
 
@@ -245,6 +281,8 @@ export async function fetchAirQualityForecast48h(
       avgHumidity,
       riskLevel,
       fetchedAt: Date.now(),
+      bestWindow,
+      worstWindow,
     };
   } catch {
     return null;

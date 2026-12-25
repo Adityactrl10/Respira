@@ -13,15 +13,24 @@ import {
   Wind,
 } from 'lucide-react';
 import {
+  computeInhalerReliefStats,
   detectRescueOveruse,
   getControllerStreakDays,
   getWeeklyDoseCounts,
 } from '../lib/analytics';
 import { STRINGS, type Lang } from '../lib/i18n';
 import { speakInstruction, stopSpeaking } from '../lib/voice';
-import type { InhalerLog, MedicationDoseType, PeakFlowReading } from '../types';
+import type {
+  CoughEvent,
+  InhalerLog,
+  MedicationDoseType,
+  PatientProfile,
+  PeakFlowReading,
+} from '../types';
 
 interface InhalerLogViewProps {
+  events: CoughEvent[];
+  profile: PatientProfile;
   inhalerLogs: InhalerLog[];
   peakFlows: PeakFlowReading[];
   personalBestPefLpm: number;
@@ -48,6 +57,8 @@ const DOSE_TYPE_META: Record<MedicationDoseType, { label: string; color: string;
 };
 
 export function InhalerLogView({
+  events,
+  profile,
   inhalerLogs,
   peakFlows,
   personalBestPefLpm,
@@ -84,6 +95,7 @@ export function InhalerLogView({
   const { overused, rescueCount } = detectRescueOveruse(inhalerLogs);
   const { controllerCount } = getWeeklyDoseCounts(inhalerLogs);
   const streakDays = getControllerStreakDays(inhalerLogs);
+  const reliefStats = computeInhalerReliefStats(events, inhalerLogs, profile);
 
   // Speak step instructions cleanly when active step changes or voice is toggled
   useEffect(() => {
@@ -245,6 +257,36 @@ export function InhalerLogView({
           Dose logged — Action Plan &amp; Flare Risk Score updated.
         </div>
       )}
+
+      {/* Pre vs. Post-Inhaler Relief Proof Engine */}
+      <div className="p-5 rounded-2xl bg-slate-900/75 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h3 className="text-sm font-semibold text-white">
+            Medicine-Response Proof (30 min Pre vs. Post Rescue Puff)
+          </h3>
+          {reliefStats.pairedDoses > 0 ? (
+            <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+              Across <strong>{reliefStats.pairedDoses}</strong> paired rescue dose
+              {reliefStats.pairedDoses !== 1 ? 's' : ''}: cough bouts changed from{' '}
+              <strong className="text-rose-300">{reliefStats.avgPreBoutsPerHr}/hr</strong> →{' '}
+              <strong className="text-emerald-300">{reliefStats.avgPostBoutsPerHr}/hr</strong>
+              {reliefStats.avgQuietMin !== null ? ` · Avg time to quiet: ~${reliefStats.avgQuietMin} min` : ''}.
+            </p>
+          ) : (
+            <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+              No paired rescue-puff data yet. When Live Cough or ESP32 logs coughs around a rescue dose (10–30 min window), Respira automatically proves how fast and how well your inhaler worked.
+            </p>
+          )}
+        </div>
+        {reliefStats.reductionPct !== null && (
+          <div className="shrink-0 px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-center">
+            <p className="text-2xl font-bold text-emerald-300 tabular-nums">
+              {reliefStats.reductionPct >= 0 ? `-${reliefStats.reductionPct}%` : `+${Math.abs(reliefStats.reductionPct)}%`}
+            </p>
+            <p className="text-[10px] text-slate-400 uppercase tracking-wider">Bout Change</p>
+          </div>
+        )}
+      </div>
 
       {/* Guided Inhaler Technique Coach */}
       <div className="p-5 rounded-2xl bg-gradient-to-r from-cyan-500/10 to-indigo-500/10 border border-cyan-500/25 space-y-4">

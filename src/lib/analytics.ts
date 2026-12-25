@@ -1,6 +1,7 @@
 import type {
   ActionPlanStatus,
   ActionZone,
+  BlowTestReading,
   CheckInEntry,
   CoughBout,
   CoughEvent,
@@ -8,6 +9,7 @@ import type {
   DailyAirQuality,
   FlareRiskSummary,
   InhalerLog,
+  InhalerReliefStats,
   PatientProfile,
   PeakFlowReading,
   PeriodReport,
@@ -828,4 +830,95 @@ export function detectRedFlags(
   }
 
   return alerts;
+}
+
+/**
+ * Pre vs. Post-Inhaler Relief Proof Engine:
+ * Measures real cough-bout rate change in the 30 minutes BEFORE vs. 30 minutes AFTER
+ * each logged rescue (`SABA`) dose. Never fabricates data when no nearby coughs exist.
+ */
+export function computeInhalerReliefStats(
+  events: CoughEvent[],
+  inhalerLogs: InhalerLog[],
+  profile: PatientProfile,
+  nowMs = Date.now()
+): InhalerReliefStats {
+  const rescueLogs = inhalerLogs.filter((l) => l.doseType === 'rescue');
+  const coughs = onlyCoughs(events);
+  const WINDOW_MS = 30 * 60_000;
+
+  let pairedDoses = 0;
+  let preRateSum = 0;
+  let postRateSum = 0;
+  const quietMins: number[] = [];
+
+  for (const dose of rescueLogs) {
+    const postElapsed = Math.min(WINDOW_MS, nowMs - dose.timestamp);
+    // Require at least 10 minutes after the rescue dose before evaluating relief
+    if (postElapsed < 10 * 60_000) continue;
+
+    const preEvents = coughs.filter(
+      (e) => e.timestamp >= dose.timestamp - WINDOW_MS && e.timestamp < dose.timestamp
+    );
+    const postEvents = coughs.filter(
+      (e) => e.timestamp >= dose.timestamp && e.timestamp <= dose.timestamp + postElapsed
+    );
+    if (preEvents.length === 0 && postEvents.length === 0) continue;
+
+    const preBouts = clusterIntoBouts(preEvents, profile.sleepStartHour, profile.sleepEndHour).length;
+    const postBouts = clusterIntoBouts(postEvents, profile.sleepStartHour, profile.sleepEndHour).length;
+
+    const preRateHr = preBouts / 0.5;
+    const postRateHr = postBouts / (postElapsed / 3_600_000);
+    pairedDoses += 1;
+    preRateSum += preRateHr;
+    postRateSum += postRateHr;
+
+    // Estimate minutes until the last post-dose cough settled
+    if (postEvents.length > 0) {
+      const lastTs = Math.max(...postEvents.map((e) => e.timestamp));
+      quietMins.push(Math.max(1, Math.round((lastTs - dose.timestamp) / 60_000)));
+    } else if (preEvents.length > 0) {
+      quietMins.push(0);
+    }
+  }
+
+  if (pairedDoses === 0) {
+    return {
+      pairedDoses: 0,
+      totalRescueDoses: rescueLogs.length,
+      avgPreBoutsPerHr: null,
+      avgPostBoutsPerHr: null,
+      reductionPct: null,
+      avgQuietMin: null,
+    };
+  }
+
+  const avgPre = preRateSum / pairedDoses;
+  const avgPost = postRateSum / pairedDoses;
+  const reductionPct = avgPre > 0 ? Math.round(((avgPre - avgPost) / avgPre) * 100) : null;
+  const avgQuietMin =
+    quietMins.length > 0 ? Math.round(quietMins.reduce((a, b) => a + b, 0) / quietMins.length) : null;
+
+  return {
+    pairedDoses,
+    totalRescueDoses: rescueLogs.length,
+    avgPreBoutsPerHr: Math.round(avgPre * 10) / 10,
+    avgPostBoutsPerHr: Math.round(avgPost * 10) / 10,
+    reductionPct,
+    avgQuietMin,
+  };
+}
+
+/**
+ * Computes the user's personal acoustic airflow baseline from starred baseline blow tests
+ * (or the strongest clean effort if none are explicitly starred yet).
+ */
+export function computeBlowBaselineScore(blowTests: BlowTestReading[]): number | null {
+  if (blowTests.length === 0) return null;
+  const starred = blowTests.filter((b) => b.isBaseline);
+  if (starred.length > 0) {
+    return starred.reduce((s, b) => s + b.airflowScore, 0) / starred.length;
+  }
+  return Math.max(...blowTests.map((b) => b.airflowScore));
 }
