@@ -6,16 +6,13 @@ import {
   LocateFixed,
   Mic,
   Moon,
-  Phone,
   RefreshCw,
-  ShieldCheck,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
 import {
   buildPeriodReports,
   clusterIntoBouts,
-  computeActionPlanStatus,
   computeCoughFreeGaps,
   computeFlareRisk,
   detectRedFlags,
@@ -61,7 +58,6 @@ export function SummaryView({
   vitals,
   profile,
   inhalerLogs,
-  peakFlows,
   forecast,
   isFetchingAqi,
   aqiError,
@@ -76,8 +72,6 @@ export function SummaryView({
   const reports = buildPeriodReports(events, profile);
   const flareRisk = computeFlareRisk(events, airQuality, checkIns, profile, new Date(), vitals, inhalerLogs);
   const alerts = detectRedFlags(events, airQuality, checkIns, profile, new Date(), vitals, inhalerLogs);
-  const actionPlan = computeActionPlanStatus(flareRisk, checkIns, inhalerLogs, peakFlows, profile);
-  const zoneText = t.zones[actionPlan.zone];
 
   const todayStart = startOfLocalDay().getTime();
   const todayBouts = clusterIntoBouts(
@@ -135,65 +129,6 @@ export function SummaryView({
             {t.clearData}
           </button>
         </div>
-      </div>
-
-      {/* Green / Yellow / Red Clinical Asthma Action Plan + ACT Score */}
-      <div
-        className={`p-5 rounded-2xl border space-y-3 ${
-          actionPlan.zone === 'red'
-            ? 'bg-rose-500/10 border-rose-500/40'
-            : actionPlan.zone === 'yellow'
-            ? 'bg-amber-500/10 border-amber-500/35'
-            : 'bg-emerald-500/10 border-emerald-500/30'
-        }`}
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <ShieldCheck
-              className={`h-5 w-5 mt-0.5 shrink-0 ${
-                actionPlan.zone === 'red'
-                  ? 'text-rose-400'
-                  : actionPlan.zone === 'yellow'
-                  ? 'text-amber-300'
-                  : 'text-emerald-400'
-              }`}
-            />
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-bold text-white">{zoneText.label}</span>
-                {actionPlan.actScore !== null && (
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-900/70 border border-slate-700 text-slate-200">
-                    ACT: {actionPlan.actScore}/25 · {actionPlan.actLabel}
-                  </span>
-                )}
-                {actionPlan.latestPefPct !== null && (
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-900/70 border border-slate-700 text-slate-200">
-                    PEF: {actionPlan.latestPefPct}% best
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-300 mt-0.5">{zoneText.headline}</p>
-            </div>
-          </div>
-
-          {profile.emergencyContact && actionPlan.zone !== 'green' && (
-            <a
-              href={`tel:${profile.emergencyContact.replace(/\s+/g, '')}`}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold transition"
-            >
-              <Phone className="h-3.5 w-3.5" />
-              {t.callEmergency}
-            </a>
-          )}
-        </div>
-        <ul className="grid sm:grid-cols-2 gap-1.5 pt-1 text-xs text-slate-300">
-          {zoneText.steps.map((step, i) => (
-            <li key={i} className="flex items-start gap-2">
-              <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-current opacity-60 shrink-0" />
-              {step}
-            </li>
-          ))}
-        </ul>
       </div>
 
       {/* Safe Outdoor Window Optimizer + 48-Hour Predictive Pollution Warning */}

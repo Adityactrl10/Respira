@@ -21,9 +21,7 @@ import {
   saveActiveProfileId,
   saveNamedProfiles,
 } from '../lib/coughFingerprint';
-import { Esp32SentinelPanel } from './Esp32SentinelPanel';
 import { OwnerGuardCard } from './OwnerGuardCard';
-import type { Esp32CoughEvent } from '../lib/esp32Serial';
 import type {
   AudioEngineStatus,
   CoughEvent,
@@ -81,7 +79,6 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   const recentRoomSnrRef = useRef<{ snr: number; ts: number }>({ snr: 1, ts: 0 });
 
   const [isListening, setIsListening] = useState(false);
-  const [espConnected, setEspConnected] = useState(false);
   const [engineStatus, setEngineStatus] = useState<AudioEngineStatus>('idle');
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -106,7 +103,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       time: string;
       label: string;
       confidence: number;
-      engine: 'YAMNet' | 'ESP32' | 'Fallback';
+      engine: 'YAMNet' | 'Fallback';
       confirmed: boolean | undefined;
       blockedOther?: boolean;
     }>
@@ -149,8 +146,8 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   }, [isListening]);
 
   useEffect(() => {
-    onListeningChange?.(isListening || espConnected);
-  }, [isListening, espConnected, onListeningChange]);
+    onListeningChange?.(isListening);
+  }, [isListening, onListeningChange]);
 
   useEffect(() => {
     return () => {
@@ -192,7 +189,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   const pushLog = (
     label: string,
     confidence: number,
-    engineMode: 'yamnet' | 'esp32' | 'heuristic',
+    engineMode: 'yamnet' | 'heuristic',
     eventId = '',
     blockedOther = false
   ) => {
@@ -208,65 +205,12 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
         }),
         label,
         confidence: Math.round(confidence * 100),
-        engine:
-          engineMode === 'esp32'
-            ? 'ESP32'
-            : engineMode === 'yamnet'
-            ? 'YAMNet'
-            : 'Fallback',
+        engine: engineMode === 'yamnet' ? 'YAMNet' : 'Fallback',
         confirmed: undefined,
         blockedOther,
       },
       ...prev.slice(0, 14),
     ]);
-  };
-
-  const handleEsp32Cough = (ev: Esp32CoughEvent) => {
-    const now = Date.now();
-
-    // Dual-Mic Cross-Check: if laptop/room mic AND ESP32 collar mic are both live,
-    // reject when the room mic spiked significantly louder than the worn ESP32 mic!
-    if (
-      isListeningRef.current &&
-      now - recentRoomSnrRef.current.ts <= 1200 &&
-      recentRoomSnrRef.current.snr > ev.snr * 1.35
-    ) {
-      setFilteredOthersCount((c) => c + 1);
-      pushLog(
-        `Other person blocked (Room ${recentRoomSnrRef.current.snr.toFixed(1)}× > Collar ${ev.snr.toFixed(1)}×)`,
-        ev.confidence,
-        'esp32',
-        '',
-        true
-      );
-      return;
-    }
-
-    const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
-    lastCoughTimeRef.current = now;
-    setSessionCoughs((c) => c + 1);
-    if (isNewBout) setSessionBouts((b) => b + 1);
-
-    setFlashHit(true);
-    window.setTimeout(() => setFlashHit(false), 500);
-
-    const eventId = `esp-${now}-${Math.random().toString(36).slice(2, 6)}`;
-    onRecordEvent({
-      id: eventId,
-      timestamp: now,
-      confidence: ev.confidence,
-      source: 'esp32',
-      label: 'cough',
-    });
-
-    pushLog(
-      isNewBout
-        ? `Cough (SNR ${ev.snr.toFixed(1)}× · ${ev.durMs}ms) · new bout`
-        : `Cough (SNR ${ev.snr.toFixed(1)}× · ${ev.durMs}ms) · same bout`,
-      ev.confidence,
-      'esp32',
-      eventId
-    );
   };
 
   const handleSelectActiveProfile = (id: string | null) => {
@@ -505,11 +449,6 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
           {statusNote}
         </div>
       )}
-
-      <Esp32SentinelPanel
-        onCoughDetected={handleEsp32Cough}
-        onConnectionChange={setEspConnected}
-      />
 
       <OwnerGuardCard
         profiles={namedProfiles}

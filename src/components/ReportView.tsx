@@ -241,10 +241,6 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
               <p>
                 <strong>Flare-Up Risk Score:</strong> {flareRisk.score}/100 ({flareRisk.level})
               </p>
-              <p>
-                <strong>Action Plan Zone:</strong> {actionPlan.label}
-                {actionPlan.actScore !== null ? ` · ACT: ${actionPlan.actScore}/25 (${actionPlan.actLabel})` : ''}
-              </p>
               {latestPef && (
                 <p>
                   <strong>Latest Peak Flow:</strong> {latestPef.valueLpm} L/min
