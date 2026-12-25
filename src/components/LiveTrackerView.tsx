@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { RespiraAudioEngine } from '../lib/audioEngine';
 import { BOUT_GAP_MS } from '../lib/analytics';
+import { ChestMotionGuard, type ChestTelemetry } from '../lib/chestMotionGuard';
 import {
   loadActiveProfileId,
   loadNamedProfiles,
@@ -21,6 +22,7 @@ import {
   saveActiveProfileId,
   saveNamedProfiles,
 } from '../lib/coughFingerprint';
+import { DualSyncCard } from './DualSyncCard';
 import { OwnerGuardCard } from './OwnerGuardCard';
 import type {
   AudioEngineStatus,
@@ -72,16 +74,31 @@ const LABEL_META: Record<SoundLabel, { text: string; bar: string; badge: string 
 
 export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChange }: LiveTrackerViewProps) {
   const engineRef = useRef<RespiraAudioEngine | null>(null);
+  const chestGuardRef = useRef<ChestMotionGuard>(new ChestMotionGuard());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dualCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dualAudioTraceRef = useRef<number[]>(new Array<number>(140).fill(0));
+  const dualMarkersRef = useRef<Array<{ idx: number; kind: 'verified' | 'blocked' }>>([]);
+  const dualLoopRef = useRef<number | null>(null);
   const lastCoughTriggerRef = useRef<number>(0);
   const lastSecondaryLogRef = useRef<number>(0);
   const lastUiSyncRef = useRef<number>(0);
-  const recentRoomSnrRef = useRef<{ snr: number; ts: number }>({ snr: 1, ts: 0 });
+  const liveMicLevelRef = useRef<number>(0);
+  const noSensorTimerRef = useRef<number | null>(null);
 
   const [isListening, setIsListening] = useState(false);
   const [engineStatus, setEngineStatus] = useState<AudioEngineStatus>('idle');
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Dual-Sync Acoustic + Chest-Vibration Attribution (#3 + #4)
+  const [chestSyncEnabled, setChestSyncEnabled] = useState(false);
+  const [chestThresholdG, setChestThresholdG] = useState(0.06);
+  const [chestError, setChestError] = useState<string | null>(null);
+  const [verifiedSyncCount, setVerifiedSyncCount] = useState(0);
+  const [lastSyncStatus, setLastSyncStatus] = useState<{ kind: 'verified' | 'blocked'; text: string } | null>(null);
+  const [chestTelemetry, setChestTelemetry] = useState<ChestTelemetry>(() =>
+    chestGuardRef.current.getTelemetry()
+  );
   // Saved Person Cough Profiles ("save a person's cough -> detect ONLY that person")
   const [namedProfiles, setNamedProfiles] = useState<NamedCoughProfile[]>(() => loadNamedProfiles());
   const [activeProfileId, setActiveProfileId] = useState<string | null>(() => loadActiveProfileId());
@@ -146,15 +163,149 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   }, [isListening]);
 
   useEffect(() => {
-    onListeningChange?.(isListening);
-  }, [isListening, onListeningChange]);
+    onListeningChange?.(isListening || chestSyncEnabled);
+  }, [isListening, chestSyncEnabled, onListeningChange]);
+
+  useEffect(() => {
+    chestGuardRef.current.setThresholdG(chestThresholdG);
+  }, [chestThresholdG]);
+
+  // Smooth Dual-Signal Fusion Graph loop (Cyan = Mic, Amber = Chest Vibration, Vertical = Verified/Blocked)
+  useEffect(() => {
+    let lastTelUpdate = 0;
+    const drawDual = () => {
+      const now = performance.now();
+      const canvas = dualCanvasRef.current;
+      const tel = chestGuardRef.current.getTelemetry();
+
+      // Advance audio trace in sync even when chest sensor is off
+      dualAudioTraceRef.current.push(liveMicLevelRef.current);
+      if (dualAudioTraceRef.current.length > 140) dualAudioTraceRef.current.shift();
+
+      // Scroll event markers left with the waveform
+      dualMarkersRef.current = dualMarkersRef.current
+        .map((m) => ({ ...m, idx: m.idx - 1 }))
+        .filter((m) => m.idx >= 0);
+
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const { width, height } = canvas;
+          ctx.fillStyle = '#070d19';
+          ctx.fillRect(0, 0, width, height);
+
+          // Center divider separating Mic (top) & Chest Vibration (bottom)
+          ctx.strokeStyle = 'rgba(148,163,184,0.16)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(0, height / 2);
+          ctx.lineTo(width, height / 2);
+          ctx.stroke();
+
+          // Vertical markers for Verified (green) vs Blocked (amber) cough triggers
+          for (const mk of dualMarkersRef.current) {
+            const x = (mk.idx / 139) * width;
+            ctx.strokeStyle =
+              mk.kind === 'verified' ? 'rgba(52,211,153,0.75)' : 'rgba(251,191,36,0.7)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, height);
+            ctx.stroke();
+          }
+
+          // Top trace: Airborne Mic Audio Energy (cyan)
+          const aTrace = dualAudioTraceRef.current;
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let i = 0; i < aTrace.length; i++) {
+            const x = (i / (aTrace.length - 1)) * width;
+            const y = height / 2 - 4 - Math.min(1, aTrace[i]) * (height * 0.42);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+
+          // Bottom trace: Chest Vibration g (amber / emerald flash)
+          const cTrace = tel.trace;
+          ctx.strokeStyle = tel.inImpulseFlash ? '#34d399' : '#fbbf24';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let i = 0; i < cTrace.length; i++) {
+            const x = (i / (cTrace.length - 1)) * width;
+            const y = height - 4 - Math.min(1, cTrace[i]) * (height * 0.42);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      }
+
+      if (chestSyncEnabled && now - lastTelUpdate >= 140) {
+        lastTelUpdate = now;
+        setChestTelemetry(tel);
+      }
+
+      dualLoopRef.current = requestAnimationFrame(drawDual);
+    };
+
+    if (isListening || chestSyncEnabled) {
+      dualLoopRef.current = requestAnimationFrame(drawDual);
+    }
+    return () => {
+      if (dualLoopRef.current !== null) {
+        cancelAnimationFrame(dualLoopRef.current);
+        dualLoopRef.current = null;
+      }
+    };
+  }, [isListening, chestSyncEnabled]);
 
   useEffect(() => {
     return () => {
       engineRef.current?.stop();
+      chestGuardRef.current.stop();
+      if (noSensorTimerRef.current !== null) {
+        window.clearTimeout(noSensorTimerRef.current);
+        noSensorTimerRef.current = null;
+      }
       onListeningChange?.(false);
     };
   }, [onListeningChange]);
+
+  const handleToggleChestSync = async () => {
+    setChestError(null);
+    setLastSyncStatus(null);
+    if (chestSyncEnabled) {
+      if (noSensorTimerRef.current !== null) {
+        window.clearTimeout(noSensorTimerRef.current);
+        noSensorTimerRef.current = null;
+      }
+      chestGuardRef.current.stop();
+      setChestSyncEnabled(false);
+      setChestTelemetry(chestGuardRef.current.getTelemetry());
+      return;
+    }
+
+    chestGuardRef.current.setThresholdG(chestThresholdG);
+    const res = await chestGuardRef.current.start();
+    if (!res.ok) {
+      setChestError(res.error ?? 'Could not enable chest motion sensor.');
+      return;
+    }
+    setChestSyncEnabled(true);
+
+    // Honest laptop check: warn clearly if no accelerometer samples arrive
+    noSensorTimerRef.current = window.setTimeout(() => {
+      if (!chestGuardRef.current.hasSensor) {
+        setChestError(
+          'No accelerometer detected on this device (common on laptops). Open your live Vercel HTTPS link on a smartphone for real Dual-Sync Chest Attribution — Mic + YAMNet still work normally here.'
+        );
+        chestGuardRef.current.stop();
+        setChestSyncEnabled(false);
+      }
+    }, 1600);
+  };
 
   const drawWaveform = (samples: Float32Array, isCough: boolean) => {
     const canvas = canvasRef.current;
@@ -266,6 +417,32 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
     viaBurst: boolean,
     sig?: CoughSignature
   ) => {
+    const now = Date.now();
+
+    // LAYER 1 (Flagship #3 + #4): Dual-Sync Chest-Vibration Attribution!
+    let syncBadge = '';
+    if (chestGuardRef.current.running && chestGuardRef.current.hasSensor) {
+      const sync = chestGuardRef.current.checkAudioSync(now, 1200, 200);
+      if (!sync.synced) {
+        setFilteredOthersCount((c) => c + 1);
+        dualMarkersRef.current.push({ idx: 139, kind: 'blocked' });
+        setLastSyncStatus({
+          kind: 'blocked',
+          text: `Blocked neighbor / room noise — ${sync.reason}`,
+        });
+        pushLog(`BLOCKED · ${sync.reason}`, confidence, engineMode, '', true);
+        return;
+      }
+      setVerifiedSyncCount((c) => c + 1);
+      dualMarkersRef.current.push({ idx: 139, kind: 'verified' });
+      setLastSyncStatus({
+        kind: 'verified',
+        text: `VERIFIED YOUR COUGH — ${sync.reason}`,
+      });
+      syncBadge = `SYNC ✓ ${sync.peakJoltG.toFixed(2)}g`;
+    }
+
+    // LAYER 2 (Optional): Named Cough Profile Match
     const activeTarget =
       profilesRef.current.find((p) => p.id === activeProfileIdRef.current) ?? null;
 
@@ -277,7 +454,6 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       return;
     }
 
-    const now = Date.now();
     const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
     lastCoughTimeRef.current = now;
     setSessionCoughs((c) => c + 1);
@@ -295,7 +471,11 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       label: 'cough',
     });
 
-    const ownerTag = activeTarget
+    const ownerTag = syncBadge
+      ? activeTarget
+        ? `${syncBadge} · ${activeTarget.name}`
+        : syncBadge
+      : activeTarget
       ? `${activeTarget.name} ${match.targetScorePct}%`
       : viaBurst
       ? 'Cough (burst+ML)'
@@ -329,9 +509,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
 
           // Throttle React state updates to ~8 fps (120ms) so UI never lags!
           const now = Date.now();
-          if (cls.snr > recentRoomSnrRef.current.snr || now - recentRoomSnrRef.current.ts > 1200) {
-            recentRoomSnrRef.current = { snr: cls.snr, ts: now };
-          }
+          liveMicLevelRef.current = cls.inputLevel;
           if (now - lastUiSyncRef.current >= 120) {
             lastUiSyncRef.current = now;
             setClassification(cls);
@@ -413,12 +591,18 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-white tracking-tight">Live Acoustic Monitor</h2>
+          <h2 className="text-2xl font-bold text-white tracking-tight">Live Cough &amp; Dual-Sync</h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Lightweight <strong>MediaPipe YAMNet</strong> ML (~4 MB) + fast burst confirmation · zero lag
+            Acoustic <strong>YAMNet ML</strong> + synchronized <strong>Chest Vibration</strong> fusion to verify <em>your</em> cough &amp; block noise
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start">
+          {chestSyncEnabled && chestTelemetry.active && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-xs font-semibold">
+              <Activity className="h-3.5 w-3.5 animate-pulse" />
+              Dual-Sync Active
+            </span>
+          )}
           {engineStatus === 'yamnet' && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-xs font-semibold">
               <Cpu className="h-3.5 w-3.5" />
@@ -450,15 +634,18 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
         </div>
       )}
 
-      <OwnerGuardCard
-        profiles={namedProfiles}
-        activeProfileId={activeProfileId}
-        strictnessPct={strictnessPct}
-        filteredCount={filteredOthersCount}
-        onSelectActive={handleSelectActiveProfile}
-        onUpsertProfile={handleUpsertProfile}
-        onDeleteProfile={handleDeleteProfile}
-        onStrictnessChange={setStrictnessPct}
+      <DualSyncCard
+        enabled={chestSyncEnabled}
+        telemetry={chestTelemetry}
+        sensorError={chestError}
+        thresholdG={chestThresholdG}
+        verifiedCount={verifiedSyncCount}
+        blockedCount={filteredOthersCount}
+        lastEventStatus={lastSyncStatus}
+        dualCanvasRef={dualCanvasRef}
+        onToggleEnabled={() => void handleToggleChestSync()}
+        onThresholdChange={setChestThresholdG}
+        onCalibrate={() => chestGuardRef.current.calibrateBaseline()}
       />
 
       {error && (
@@ -743,6 +930,17 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
           </div>
         </div>
       </div>
+
+      <OwnerGuardCard
+        profiles={namedProfiles}
+        activeProfileId={activeProfileId}
+        strictnessPct={strictnessPct}
+        filteredCount={filteredOthersCount}
+        onSelectActive={handleSelectActiveProfile}
+        onUpsertProfile={handleUpsertProfile}
+        onDeleteProfile={handleDeleteProfile}
+        onStrictnessChange={setStrictnessPct}
+      />
 
       <p className="text-[11px] text-slate-500 leading-relaxed">
         *Privacy &amp; prototype note:* Audio is captured with echo cancellation disabled, passed through fast anti-aliased 16 kHz resampling &amp; adaptive gain normalization, and classified locally in WebAssembly with Google’s lightweight <strong>YAMNet</strong> model (~4 MB) + burst confirmation. Zero raw audio leaves your device.

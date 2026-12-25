@@ -9,6 +9,9 @@ Built as a cross-platform web app so patients and judges can run it directly in 
 ## Key Features
 
 - **Flare-Up Early Warning Score (0–100):** Combines 3-day cough bout acceleration, nocturnal cough share, PM2.5 air quality, and recent symptom check-ins with automatic red-flag alerts.
+- **Dual-Sync Cough Attribution (Acoustic + Chest Vibration Fusion):**
+  - Solves **shared-room cough attribution** and **background-noise immunity** using real physics: correlates every **YAMNet** cough sound trigger with a **synchronized sternum vibration jolt** (`DeviceMotionEvent` accelerometer + gyroscope, with `Flat on Chest`, `Shirt Pocket`, and `Hand-Held` presets).
+  - Live **dual-trace proof graph** (`Cyan = Mic Energy` / `Amber = Chest Vibration`) shows green **`VERIFIED`** vertical markers when both align, and amber **`BLOCKED`** markers when a neighbor, TV, or crowd noise hits the mic without shaking your sternum.
 - **Save a Person’s Cough & Detect Only That Person:** Dedicated one-tap 2.5s recorder saves named cough profiles (`Aditya`, `Mom`, `Friend`, etc.) using multi-frame energy-weighted 16-band spectral averaging (`localStorage`, zero raw audio stored). Select any saved person to count **only their coughs**, with automatic contrastive comparison against other saved people.
 - **On-Device Live Acoustic Monitor (MediaPipe YAMNet ML + Burst Fusion):**
   - Runs Google’s lightweight **YAMNet** model (~4 MB, 521 AudioSet classes) locally in WebAssembly with fast 3-tap anti-aliased 16 kHz resampling, adaptive gain normalization, and acoustic cough-band burst confirmation — smooth & zero lag on phones and laptops.
