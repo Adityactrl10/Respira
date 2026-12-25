@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckInView } from './components/CheckInView';
-import { InhalerLogView } from './components/InhalerLogView';
 import { LiveTrackerView } from './components/LiveTrackerView';
 import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { ReportView } from './components/ReportView';
@@ -21,19 +19,15 @@ import { clearAllLocalData, loadState, saveState, type RespiraState } from './li
 import { loadVoiceEnabled, saveVoiceEnabled } from './lib/voice';
 import type {
   AirQualityForecast,
-  CheckInEntry,
   CoughEvent,
-  InhalerLog,
   NavTab,
   PatientProfile,
-  PeakFlowReading,
   VitalsReading,
 } from './types';
 
 export default function App() {
   const [state, setState] = useState<RespiraState>(() => loadState());
   const [activeTab, setActiveTab] = useState<NavTab>('summary');
-  const [careSubTab, setCareSubTab] = useState<'inhaler' | 'checkin'>('inhaler');
   const [isFetchingAqi, setIsFetchingAqi] = useState(false);
   const [aqiError, setAqiError] = useState<string | null>(null);
   const [forecast, setForecast] = useState<AirQualityForecast | null>(null);
@@ -91,26 +85,6 @@ export default function App() {
       ...prev,
       events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
     }));
-  }, []);
-
-  const handleAddCheckIn = useCallback((entry: CheckInEntry) => {
-    setState((prev) => ({ ...prev, checkIns: [...prev.checkIns, entry] }));
-  }, []);
-
-  const handleAddInhalerLog = useCallback((log: InhalerLog) => {
-    setState((prev) => ({ ...prev, inhalerLogs: [...prev.inhalerLogs, log] }));
-  }, []);
-
-  const handleRemoveInhalerLog = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, inhalerLogs: prev.inhalerLogs.filter((l) => l.id !== id) }));
-  }, []);
-
-  const handleAddPeakFlow = useCallback((reading: PeakFlowReading) => {
-    setState((prev) => ({ ...prev, peakFlows: [...prev.peakFlows, reading] }));
-  }, []);
-
-  const handleRemovePeakFlow = useCallback((id: string) => {
-    setState((prev) => ({ ...prev, peakFlows: prev.peakFlows.filter((p) => p.id !== id) }));
   }, []);
 
   const handleSaveProfile = useCallback((profile: PatientProfile) => {
@@ -293,56 +267,6 @@ export default function App() {
               onToggleVoice={handleToggleVoice}
               onSaveReading={handleSaveVitals}
             />
-          )}
-
-          {activeTab === 'inhaler' && (
-            <div className="space-y-6">
-              <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setCareSubTab('inhaler')}
-                  className={`px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    careSubTab === 'inhaler'
-                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/30'
-                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                  }`}
-                >
-                  Inhaler &amp; Proof
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCareSubTab('checkin')}
-                  className={`px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    careSubTab === 'checkin'
-                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/30'
-                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                  }`}
-                >
-                  Weekly Check-In (ACT)
-                </button>
-              </div>
-              {careSubTab === 'inhaler' ? (
-                <InhalerLogView
-                  events={state.events}
-                  profile={state.profile}
-                  inhalerLogs={state.inhalerLogs}
-                  peakFlows={state.peakFlows}
-                  personalBestPefLpm={state.profile.personalBestPefLpm ?? 450}
-                  lang={lang}
-                  voiceEnabled={voiceEnabled}
-                  onToggleVoice={handleToggleVoice}
-                  onAddLog={handleAddInhalerLog}
-                  onRemoveLog={handleRemoveInhalerLog}
-                  onAddPeakFlow={handleAddPeakFlow}
-                  onRemovePeakFlow={handleRemovePeakFlow}
-                />
-              ) : (
-                <CheckInView
-                  checkIns={state.checkIns}
-                  onAddCheckIn={handleAddCheckIn}
-                />
-              )}
-            </div>
           )}
 
           {activeTab === 'report' && (

@@ -4,7 +4,6 @@ import {
   HeartPulse,
   Languages,
   Mic,
-  Pill,
   Settings,
   ShieldCheck,
   Wind,
@@ -25,7 +24,6 @@ const PRIMARY_TABS: Array<{ id: NavTab; icon: typeof Activity }> = [
   { id: 'summary', icon: Activity },
   { id: 'tracker', icon: Mic },
   { id: 'vitals', icon: HeartPulse },
-  { id: 'inhaler', icon: Pill },
   { id: 'report', icon: FileText },
 ];
 
@@ -168,8 +166,8 @@ export function Sidebar({
         </div>
       </header>
 
-      {/* Mobile Bottom Nav — clean, roomy 5-tab layout */}
-      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-5 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 px-1 py-1.5">
+      {/* Mobile Bottom Nav — ultra-clean 4-tab layout */}
+      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-4 bg-slate-900/95 backdrop-blur-xl border-t border-slate-800 px-1 py-1.5">
         {PRIMARY_TABS.map(({ id, icon: Icon }) => {
           const active = activeTab === id;
           const shortLabel = t.navShort[id as keyof typeof t.navShort];

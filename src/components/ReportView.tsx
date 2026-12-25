@@ -307,16 +307,12 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
           )}
         </section>
 
-        {/* Inhaler Adherence */}
-        <section>
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-            Rx — Inhaler Use (Last 7 Days)
-          </h3>
-          {inhalerLogs.length === 0 ? (
-            <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3">
-              No inhaler doses logged. Use the Inhaler Log tab to track rescue and controller use.
-            </p>
-          ) : (
+        {/* Inhaler Adherence — only shown if historical doses exist */}
+        {inhalerLogs.length > 0 && (
+          <section>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+              Rx — Inhaler Use (Last 7 Days)
+            </h3>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
               <p>
                 <strong>Rescue (SABA) this week:</strong> {rescueCount} dose{rescueCount !== 1 ? 's' : ''}
@@ -329,8 +325,8 @@ export function ReportView({ events, checkIns, airQuality, vitals, profile, inha
                 {controllerCount} dose{controllerCount !== 1 ? 's' : ''}
               </p>
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
         <footer className="pt-4 border-t border-slate-200 text-[10px] text-slate-500 leading-relaxed">
           <strong>Disclaimer:</strong> Respira is an educational/hackathon digital health prototype and does not provide a medical diagnosis. Acoustic screening is performed strictly on-device; raw audio is never recorded or transmitted.

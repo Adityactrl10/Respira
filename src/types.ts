@@ -222,6 +222,5 @@ export type NavTab =
   | 'summary'
   | 'tracker'
   | 'vitals'
-  | 'inhaler'
   | 'report'
   | 'settings';

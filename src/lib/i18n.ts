@@ -26,14 +26,12 @@ export interface UiStrings {
     summary: string;
     tracker: string;
     vitals: string;
-    inhaler: string;
     report: string;
   };
   navShort: {
     summary: string;
     tracker: string;
     vitals: string;
-    inhaler: string;
     report: string;
   };
   greeting: string;
@@ -91,14 +89,12 @@ export const STRINGS: Record<Lang, UiStrings> = {
       summary: 'Summary',
       tracker: 'Live Cough',
       vitals: 'SCG Scan',
-      inhaler: 'Care Log',
       report: 'Doctor Brief',
     },
     navShort: {
       summary: 'Summary',
       tracker: 'Cough',
       vitals: 'SCG',
-      inhaler: 'Care',
       report: 'Report',
     },
     greeting: 'Good to see you',
@@ -211,14 +207,12 @@ export const STRINGS: Record<Lang, UiStrings> = {
       summary: 'सारांश',
       tracker: 'लाइव खांसी',
       vitals: 'SCG स्कैन',
-      inhaler: 'दवा लॉग',
       report: 'डॉक्टर रिपोर्ट',
     },
     navShort: {
       summary: 'सारांश',
       tracker: 'खांसी',
       vitals: 'SCG',
-      inhaler: 'दवा',
       report: 'रिपोर्ट',
     },
     greeting: 'नमस्ते',
