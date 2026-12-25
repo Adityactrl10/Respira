@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { RespiraAudioEngine } from '../lib/audioEngine';
 import { BOUT_GAP_MS } from '../lib/analytics';
+import { Esp32SentinelPanel } from './Esp32SentinelPanel';
+import type { Esp32CoughEvent } from '../lib/esp32Serial';
 import type {
   AudioEngineStatus,
   CoughEvent,
@@ -68,6 +70,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   const lastUiSyncRef = useRef<number>(0);
 
   const [isListening, setIsListening] = useState(false);
+  const [espConnected, setEspConnected] = useState(false);
   const [engineStatus, setEngineStatus] = useState<AudioEngineStatus>('idle');
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -87,7 +90,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       time: string;
       label: string;
       confidence: number;
-      engine: 'YAMNet' | 'Fallback';
+      engine: 'YAMNet' | 'ESP32' | 'Fallback';
       confirmed: boolean | undefined;
     }>
   >([]);
@@ -121,8 +124,8 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   }, [isListening]);
 
   useEffect(() => {
-    onListeningChange?.(isListening);
-  }, [isListening, onListeningChange]);
+    onListeningChange?.(isListening || espConnected);
+  }, [isListening, espConnected, onListeningChange]);
 
   useEffect(() => {
     return () => {
@@ -164,7 +167,7 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   const pushLog = (
     label: string,
     confidence: number,
-    engineMode: 'yamnet' | 'heuristic',
+    engineMode: 'yamnet' | 'esp32' | 'heuristic',
     eventId = ''
   ) => {
     const now = Date.now();
@@ -179,11 +182,45 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
         }),
         label,
         confidence: Math.round(confidence * 100),
-        engine: engineMode === 'yamnet' ? 'YAMNet' : 'Fallback',
+        engine:
+          engineMode === 'esp32'
+            ? 'ESP32'
+            : engineMode === 'yamnet'
+            ? 'YAMNet'
+            : 'Fallback',
         confirmed: undefined,
       },
       ...prev.slice(0, 14),
     ]);
+  };
+
+  const handleEsp32Cough = (ev: Esp32CoughEvent) => {
+    const now = Date.now();
+    const isNewBout = now - lastCoughTimeRef.current > BOUT_GAP_MS;
+    lastCoughTimeRef.current = now;
+    setSessionCoughs((c) => c + 1);
+    if (isNewBout) setSessionBouts((b) => b + 1);
+
+    setFlashHit(true);
+    window.setTimeout(() => setFlashHit(false), 500);
+
+    const eventId = `esp-${now}-${Math.random().toString(36).slice(2, 6)}`;
+    onRecordEvent({
+      id: eventId,
+      timestamp: now,
+      confidence: ev.confidence,
+      source: 'esp32',
+      label: 'cough',
+    });
+
+    pushLog(
+      isNewBout
+        ? `Cough (SNR ${ev.snr.toFixed(1)}× · ${ev.durMs}ms) · new bout`
+        : `Cough (SNR ${ev.snr.toFixed(1)}× · ${ev.durMs}ms) · same bout`,
+      ev.confidence,
+      'esp32',
+      eventId
+    );
   };
 
   const registerCough = (
@@ -355,6 +392,11 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
           {statusNote}
         </div>
       )}
+
+      <Esp32SentinelPanel
+        onCoughDetected={handleEsp32Cough}
+        onConnectionChange={setEspConnected}
+      />
 
       {error && (
         <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-sm">

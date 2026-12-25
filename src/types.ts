@@ -15,7 +15,7 @@ export interface CoughEvent {
   /** Classifier confidence in [0, 1] */
   confidence: number;
   /** Source of the event */
-  source: 'live';
+  source: 'live' | 'esp32';
   /** Acoustic label */
   label: 'cough' | 'throat_clear';
   /** User correction: true = confirmed real cough, false = marked false positive, undefined = unreviewed */
