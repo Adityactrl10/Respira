@@ -1,22 +1,21 @@
 /**
- * Zero-lag, 100% local Personal Cough Attribution engine (2-Person Guard).
+ * Saved Person Cough Profile engine ("Save a person's cough -> detect ONLY that person").
  *
- * Solves the multi-person cough problem using 3 complementary layers:
- * 1. Timbre Voiceprint Matching (16-band log-spaced spectral envelope +
- *    spectral centroid, spread & ZCR — captures vocal-tract resonance & chest timbre).
- * 2. Proximity / Distance Energy Gate (inverse-square law: ~6 dB drop per 2× distance).
- * 3. Optional Contrastive Reject Profile ("Other Person" enrollment):
- *    Scores `similarity(You) - similarity(Other)` so two people sitting right beside
- *    each other can be separated reliably — zero raw audio stored or uploaded!
+ * Uses energy-weighted multi-frame spectral averaging across each recorded cough burst
+ * (16 log-spaced frequency bands 150–6600 Hz + centroid, spread, ZCR & RMS proximity)
+ * so timbre matching is dramatically more reliable than single-frame snapshots.
  *
- * Stored vector per profile: only 20 floats (~250 bytes in localStorage).
+ * When multiple people are saved, Respira automatically compares the live cough
+ * against the selected target AND all other saved people (contrastive margin!).
+ *
+ * Privacy: 100% local in `localStorage` — zero raw audio ever saved or uploaded.
  */
 
-import type { CoughSignature, CoughVoiceprint } from '../types';
+import type { CoughSignature, CoughVoiceprint, NamedCoughProfile } from '../types';
 
-const STORAGE_KEY = 'respira.v3.coughVoiceprints';
+const PROFILES_KEY = 'respira.v3.namedCoughs';
+const ACTIVE_ID_KEY = 'respira.v3.activeCoughId';
 
-/** 16 log-spaced frequency band edges (Hz) covering chest thump through crisp upper cough hiss */
 const BAND_EDGES_HZ = [
   150, 210, 280, 360, 460, 580, 730, 910, 1140, 1420, 1780, 2220, 2780, 3480, 4350, 5400, 6600,
 ];
@@ -44,7 +43,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom > 1e-8 ? Math.max(0, Math.min(1, dot / denom)) : 0;
 }
 
-/** Extracts a compact, speaker-discriminative 20-value signature from a cough burst frame. */
+/** Extracts a compact 20-number acoustic timbre signature from one FFT frame. */
 export function extractCoughSignature(
   time: Float32Array,
   freq: Uint8Array,
@@ -65,7 +64,6 @@ export function extractCoughSignature(
       weightedHz += hz * mag;
       for (let b = 0; b < 16; b++) {
         if (hz >= BAND_EDGES_HZ[b] && hz < BAND_EDGES_HZ[b + 1]) {
-          // Log compression matches human auditory / vocal-tract timbre perception
           bands[b] += Math.log1p(mag * 8);
           counts[b] += 1;
           break;
@@ -80,7 +78,6 @@ export function extractCoughSignature(
 
   const centroidHz = totalMag > 1e-6 ? weightedHz / totalMag : 0;
 
-  // Spectral spread (bandwidth around centroid)
   let varSum = 0;
   for (let i = 0; i < freq.length; i++) {
     const hz = i * binHz;
@@ -107,10 +104,10 @@ export function extractCoughSignature(
   };
 }
 
-/** Builds a normalized personal cough voiceprint from 2–5 enrolled cough signatures. */
-export function buildCoughProfile(signatures: CoughSignature[]): CoughVoiceprint | null {
+/** Merges multiple frame/sample signatures into one energy-weighted voiceprint. */
+export function buildCoughProfile(signatures: CoughSignature[], sampleCountOverride?: number): CoughVoiceprint | null {
   if (signatures.length === 0) return null;
-  const n = signatures.length;
+  let weightSum = 0;
   const avgBands = new Array<number>(16).fill(0);
   let sumC = 0;
   let sumS = 0;
@@ -118,150 +115,244 @@ export function buildCoughProfile(signatures: CoughSignature[]): CoughVoiceprint
   let sumR = 0;
 
   for (const s of signatures) {
-    for (let b = 0; b < 16; b++) avgBands[b] += s.bands16[b] ?? 0;
-    sumC += s.centroidHz;
-    sumS += s.spreadHz;
-    sumZ += s.zcr;
-    sumR += s.peakRms;
+    const w = Math.max(0.01, s.peakRms);
+    weightSum += w;
+    for (let b = 0; b < 16; b++) avgBands[b] += (s.bands16[b] ?? 0) * w;
+    sumC += s.centroidHz * w;
+    sumS += s.spreadHz * w;
+    sumZ += s.zcr * w;
+    sumR += s.peakRms * w;
   }
 
   return {
-    bands16: l2Normalize(avgBands.map((v) => v / n)),
-    meanCentroidHz: Math.round(sumC / n),
-    meanSpreadHz: Math.round(sumS / n),
-    meanZcr: Math.round((sumZ / n) * 1000) / 1000,
-    meanPeakRms: Math.round((sumR / n) * 10000) / 10000,
-    samples: n,
+    bands16: l2Normalize(avgBands.map((v) => v / weightSum)),
+    meanCentroidHz: Math.round(sumC / weightSum),
+    meanSpreadHz: Math.round(sumS / weightSum),
+    meanZcr: Math.round((sumZ / weightSum) * 1000) / 1000,
+    meanPeakRms: Math.round((sumR / weightSum) * 10000) / 10000,
+    samples: sampleCountOverride ?? signatures.length,
     updatedAt: Date.now(),
   };
 }
 
-function rawMatchScore(sig: CoughSignature, profile: CoughVoiceprint): {
-  timbre: number;
-  proximity: number;
-  dbDiff: number;
-  combined: number;
-} {
-  const cos = cosineSimilarity(sig.bands16, profile.bands16);
-  const cErr = Math.abs(sig.centroidHz - profile.meanCentroidHz) / Math.max(400, profile.meanCentroidHz);
-  const sErr = Math.abs(sig.spreadHz - profile.meanSpreadHz) / Math.max(400, profile.meanSpreadHz);
-  const zErr = Math.abs(sig.zcr - profile.meanZcr) / Math.max(0.05, profile.meanZcr);
-  const scalarSim = Math.max(0, 1 - (cErr * 0.45 + sErr * 0.3 + zErr * 0.25) * 0.7);
-  // 70% spectral-shape cosine + 30% centroid/spread/ZCR similarity
-  const timbre = Math.max(0, Math.min(1, cos * 0.7 + scalarSim * 0.3));
-
-  // Proximity energy gate (negative dB = softer/farther than enrolled cough)
-  const dbDiff =
-    profile.meanPeakRms > 0.002 && sig.peakRms > 0.001
-      ? 20 * Math.log10(sig.peakRms / profile.meanPeakRms)
-      : 0;
-  // Equal or louder than enrolled gets 1.0; -6 dB (2× farther) ~ 0.62; -12 dB (4× farther) ~ 0.25
-  const proximity = dbDiff >= -2 ? 1 : Math.max(0.05, Math.min(1, 1 + (dbDiff + 2) / 13));
-
-  const combined = timbre * 0.68 + proximity * 0.32;
-  return { timbre, proximity, dbDiff, combined };
+/** Merges a newly recorded cough sample into an existing person's voiceprint. */
+export function mergeVoiceprints(existing: CoughVoiceprint, nextSig: CoughSignature): CoughVoiceprint {
+  const n = existing.samples;
+  const newN = n + 1;
+  const bands16 = l2Normalize(
+    existing.bands16.map((v, i) => (v * n + (nextSig.bands16[i] ?? 0)) / newN)
+  );
+  return {
+    bands16,
+    meanCentroidHz: Math.round((existing.meanCentroidHz * n + nextSig.centroidHz) / newN),
+    meanSpreadHz: Math.round((existing.meanSpreadHz * n + nextSig.spreadHz) / newN),
+    meanZcr: Math.round(((existing.meanZcr * n + nextSig.zcr) / newN) * 1000) / 1000,
+    meanPeakRms: Math.round(((existing.meanPeakRms * n + nextSig.peakRms) / newN) * 10000) / 10000,
+    samples: newN,
+    updatedAt: Date.now(),
+  };
 }
 
-export interface CoughAttributionResult {
-  isOwner: boolean;
-  ownerScorePct: number;
-  timbreSimPct: number;
-  proximityDb: number;
-  otherScorePct: number | null;
+/**
+ * Dedicated one-tap 2.5-second cough sample recorder.
+ * Picks the **top 8 loudest frames** from the cough burst (ignoring silence!)
+ * and averages them into a clean acoustic signature — zero raw audio stored!
+ */
+export async function recordCoughSampleSignature(
+  durationMs = 2500,
+  onLevel?: (pct: number) => void
+): Promise<CoughSignature | null> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 1,
+    },
+  });
+
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const ctx = new AudioCtx();
+  if (ctx.state === 'suspended') await ctx.resume();
+
+  const source = ctx.createMediaStreamSource(stream);
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = 0.2;
+  source.connect(analyser);
+
+  const timeData = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+  const freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+  const frames: Array<{ rms: number; sig: CoughSignature }> = [];
+
+  try {
+    const start = performance.now();
+    await new Promise<void>((resolve) => {
+      const step = () => {
+        if (performance.now() - start >= durationMs) {
+          resolve();
+          return;
+        }
+        analyser.getFloatTimeDomainData(timeData);
+        analyser.getByteFrequencyData(freqData);
+        let sumSq = 0;
+        for (let i = 0; i < timeData.length; i++) sumSq += timeData[i] * timeData[i];
+        const rms = Math.sqrt(sumSq / timeData.length);
+        onLevel?.(Math.min(100, Math.round(rms * 420)));
+
+        if (rms >= 0.015) {
+          frames.push({
+            rms,
+            sig: extractCoughSignature(timeData, freqData, ctx.sampleRate, rms),
+          });
+        }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  } finally {
+    for (const t of stream.getTracks()) t.stop();
+    void ctx.close().catch(() => {});
+  }
+
+  if (frames.length < 3) return null;
+
+  // Keep only the top 8 loudest burst frames (captures the true cough body!)
+  frames.sort((a, b) => b.rms - a.rms);
+  const top = frames.slice(0, Math.min(8, frames.length)).map((f) => f.sig);
+  const merged = buildCoughProfile(top, 1);
+  if (!merged) return null;
+
+  return {
+    bands16: merged.bands16,
+    centroidHz: merged.meanCentroidHz,
+    spreadHz: merged.meanSpreadHz,
+    zcr: merged.meanZcr,
+    peakRms: merged.meanPeakRms,
+  };
+}
+
+function scoreSignatureAgainst(sig: CoughSignature, vp: CoughVoiceprint): number {
+  const cos = cosineSimilarity(sig.bands16, vp.bands16);
+  const cErr = Math.abs(sig.centroidHz - vp.meanCentroidHz) / Math.max(400, vp.meanCentroidHz);
+  const sErr = Math.abs(sig.spreadHz - vp.meanSpreadHz) / Math.max(400, vp.meanSpreadHz);
+  const zErr = Math.abs(sig.zcr - vp.meanZcr) / Math.max(0.05, vp.meanZcr);
+  const scalarSim = Math.max(0, 1 - (cErr * 0.45 + sErr * 0.3 + zErr * 0.25) * 0.65);
+  // Weighted timbre similarity (72% spectral shape + 28% centroid/spread/ZCR)
+  const timbre = cos * 0.72 + scalarSim * 0.28;
+
+  // Mild proximity weighting so softer neighbor coughs lose points without breaking slight movement
+  const dbDiff =
+    vp.meanPeakRms > 0.002 && sig.peakRms > 0.001
+      ? 20 * Math.log10(sig.peakRms / vp.meanPeakRms)
+      : 0;
+  const prox = dbDiff >= -3 ? 1 : Math.max(0.15, Math.min(1, 1 + (dbDiff + 3) / 14));
+
+  return Math.max(0, Math.min(1, timbre * 0.78 + prox * 0.22));
+}
+
+export interface NamedMatchResult {
+  matchedTarget: boolean;
+  targetScorePct: number;
+  bestOtherName: string | null;
+  bestOtherScorePct: number | null;
   reason: string;
 }
 
 /**
- * Decides whether a detected cough belongs to the enrolled owner or someone else nearby.
- * If an optional `otherProfile` is enrolled, applies contrastive margin comparison!
+ * Matches a live cough signature strictly against the selected saved person
+ * (and automatically compares against any other saved people when present!).
  */
-export function evaluateCoughOwner(
+export function matchNamedPerson(
   sig: CoughSignature | undefined,
-  myProfile: CoughVoiceprint | null,
-  otherProfile: CoughVoiceprint | null,
-  strictnessPct: number,
-  proximityCutoffDb: number
-): CoughAttributionResult {
-  if (!myProfile || !sig) {
+  activeProfile: NamedCoughProfile | null,
+  allProfiles: NamedCoughProfile[],
+  strictnessPct: number
+): NamedMatchResult {
+  if (!activeProfile || !sig) {
     return {
-      isOwner: true,
-      ownerScorePct: 100,
-      timbreSimPct: 100,
-      proximityDb: 0,
-      otherScorePct: null,
-      reason: 'No profile enrolled',
+      matchedTarget: true,
+      targetScorePct: 100,
+      bestOtherName: null,
+      bestOtherScorePct: null,
+      reason: 'All coughs allowed',
     };
   }
 
-  const mine = rawMatchScore(sig, myProfile);
-  const ownerScorePct = Math.round(mine.combined * 100);
-  const timbreSimPct = Math.round(mine.timbre * 100);
-  const proximityDb = Math.round(mine.dbDiff * 10) / 10;
+  const targetScore = scoreSignatureAgainst(sig, activeProfile.voiceprint);
+  const targetScorePct = Math.round(targetScore * 100);
 
-  // Hard proximity drop gate: much quieter than enrolled near-field cough -> reject immediately
-  if (mine.dbDiff < proximityCutoffDb) {
+  let bestOther: NamedCoughProfile | null = null;
+  let bestOtherScore = -1;
+  for (const p of allProfiles) {
+    if (p.id === activeProfile.id) continue;
+    const s = scoreSignatureAgainst(sig, p.voiceprint);
+    if (s > bestOtherScore) {
+      bestOtherScore = s;
+      bestOther = p;
+    }
+  }
+
+  if (bestOther) {
+    const otherPct = Math.round(bestOtherScore * 100);
+    // Contrastive: must beat closest other saved person AND meet a minimum floor
+    const matched = targetScorePct >= Math.max(48, strictnessPct - 10) && targetScore >= bestOtherScore + 0.03;
     return {
-      isOwner: false,
-      ownerScorePct,
-      timbreSimPct,
-      proximityDb,
-      otherScorePct: otherProfile ? Math.round(rawMatchScore(sig, otherProfile).combined * 100) : null,
-      reason: `Too far (${proximityDb} dB)`,
+      matchedTarget: matched,
+      targetScorePct,
+      bestOtherName: bestOther.name,
+      bestOtherScorePct: otherPct,
+      reason: matched
+        ? `${activeProfile.name} (${targetScorePct}% vs ${bestOther.name} ${otherPct}%)`
+        : `${bestOther.name} (${otherPct}% vs ${activeProfile.name} ${targetScorePct}%)`,
     };
   }
 
-  if (otherProfile) {
-    const other = rawMatchScore(sig, otherProfile);
-    const otherScorePct = Math.round(other.combined * 100);
-    // Contrastive decision: must beat neighbor profile AND meet minimum floor
-    const isOwner = ownerScorePct >= Math.max(50, strictnessPct - 8) && mine.combined >= other.combined + 0.04;
-    return {
-      isOwner,
-      ownerScorePct,
-      timbreSimPct,
-      proximityDb,
-      otherScorePct,
-      reason: isOwner
-        ? `Matched You (${ownerScorePct}% vs Other ${otherScorePct}%)`
-        : `Matched Other (${otherScorePct}% vs You ${ownerScorePct}%)`,
-    };
-  }
-
-  const isOwner = ownerScorePct >= strictnessPct;
+  const matched = targetScorePct >= strictnessPct;
   return {
-    isOwner,
-    ownerScorePct,
-    timbreSimPct,
-    proximityDb,
-    otherScorePct: null,
-    reason: isOwner
-      ? `Voiceprint match (${ownerScorePct}%)`
-      : `Low match (${ownerScorePct}% < ${strictnessPct}%)`,
+    matchedTarget: matched,
+    targetScorePct,
+    bestOtherName: null,
+    bestOtherScorePct: null,
+    reason: matched
+      ? `${activeProfile.name} (${targetScorePct}%)`
+      : `Not ${activeProfile.name} (${targetScorePct}% < ${strictnessPct}%)`,
   };
 }
 
-export interface SavedVoiceprintPair {
-  mine: CoughVoiceprint | null;
-  other: CoughVoiceprint | null;
-}
-
-export function loadCoughVoiceprints(): SavedVoiceprintPair {
+export function loadNamedProfiles(): NamedCoughProfile[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { mine: null, other: null };
-    const parsed = JSON.parse(raw) as Partial<SavedVoiceprintPair>;
-    return {
-      mine: parsed.mine ?? null,
-      other: parsed.other ?? null,
-    };
+    const raw = localStorage.getItem(PROFILES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as NamedCoughProfile[]) : [];
   } catch {
-    return { mine: null, other: null };
+    return [];
   }
 }
 
-export function saveCoughVoiceprints(pair: SavedVoiceprintPair): void {
+export function saveNamedProfiles(profiles: NamedCoughProfile[]): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(pair));
+    localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadActiveProfileId(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_ID_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveProfileId(id: string | null): void {
+  try {
+    if (id) localStorage.setItem(ACTIVE_ID_KEY, id);
+    else localStorage.removeItem(ACTIVE_ID_KEY);
   } catch {
     // Ignore storage errors
   }

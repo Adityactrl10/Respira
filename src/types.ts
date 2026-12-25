@@ -159,6 +159,12 @@ export interface CoughVoiceprint {
   updatedAt: number;
 }
 
+export interface NamedCoughProfile {
+  id: string;
+  name: string;
+  voiceprint: CoughVoiceprint;
+}
+
 export interface PatientProfile {
   name: string;
   age: number;

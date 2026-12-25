@@ -12,10 +12,7 @@ Built as a cross-platform web app so patients and judges can run it directly in 
 - **ESP32 Bedside Nocturnal Sentinel (Hardware Edge AI via Web Serial):**
   - Ready-to-flash Arduino firmware in `firmware/esp32_sentinel/` for **analog breadboard mics** (`MAX9814`, `KY-037`, `KY-038` on `GPIO 34`) **and** **digital I2S mics** (`INMP441` on `GPIO 25/33/32`).
   - Runs adaptive noise-floor tracking and cough-burst impulse detection **on-chip** — streams only lightweight JSON timestamps over USB (`115200 baud`, zero raw audio bytes) directly into Respira's live dashboard, Flare Risk Score, Action Plan, and Doctor Brief.
-- **Owner-Only Cough Attribution (2-Person Guard):** Solves multi-person interference strictly on-device with zero audio stored:
-  1. **16-Band Personal Cough Voiceprint** (3-cough enrollment; ~250-byte spectral vector stored locally).
-  2. **Contrastive Partner Rejection** (optional 2-cough *Other Person* enrollment compares `You` vs. `Other` margin).
-  3. **Distance / Proximity Energy Gate (`dB` cutoff)** + **Dual-Mic ESP32 Collar vs. Room-Mic Cross-Check** when both are live.
+- **Save a Person’s Cough & Detect Only That Person:** Dedicated one-tap 2.5s recorder saves named cough profiles (`Aditya`, `Mom`, `Friend`, etc.) using multi-frame energy-weighted 16-band spectral averaging (`localStorage`, zero raw audio stored). Select any saved person to count **only their coughs**, with automatic contrastive comparison against other saved people + ESP32 collar dual-mic cross-check.
 - **On-Device Live Acoustic Monitor (MediaPipe YAMNet ML + Burst Fusion):**
   - Runs Google’s lightweight **YAMNet** model (~4 MB, 521 AudioSet classes) locally in WebAssembly with fast 3-tap anti-aliased 16 kHz resampling, adaptive gain normalization, and acoustic cough-band burst confirmation — smooth & zero lag on phones and laptops.
   - Detects **Cough**, **Throat Clear**, **Sneeze / Sniff**, **Wheeze / Gasp**, and **Speech / Ambient**, with a live raw AudioSet prediction readout.

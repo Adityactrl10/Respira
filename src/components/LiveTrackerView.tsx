@@ -15,10 +15,11 @@ import {
 import { RespiraAudioEngine } from '../lib/audioEngine';
 import { BOUT_GAP_MS } from '../lib/analytics';
 import {
-  buildCoughProfile,
-  evaluateCoughOwner,
-  loadCoughVoiceprints,
-  saveCoughVoiceprints,
+  loadActiveProfileId,
+  loadNamedProfiles,
+  matchNamedPerson,
+  saveActiveProfileId,
+  saveNamedProfiles,
 } from '../lib/coughFingerprint';
 import { Esp32SentinelPanel } from './Esp32SentinelPanel';
 import { OwnerGuardCard } from './OwnerGuardCard';
@@ -27,8 +28,8 @@ import type {
   AudioEngineStatus,
   CoughEvent,
   CoughSignature,
-  CoughVoiceprint,
   LiveClassification,
+  NamedCoughProfile,
   SoundLabel,
 } from '../types';
 
@@ -78,19 +79,16 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
   const lastSecondaryLogRef = useRef<number>(0);
   const lastUiSyncRef = useRef<number>(0);
   const recentRoomSnrRef = useRef<{ snr: number; ts: number }>({ snr: 1, ts: 0 });
-  const enrollBufferRef = useRef<CoughSignature[]>([]);
 
   const [isListening, setIsListening] = useState(false);
   const [espConnected, setEspConnected] = useState(false);
   const [engineStatus, setEngineStatus] = useState<AudioEngineStatus>('idle');
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // 2-person Owner-Only Cough Filter state
-  const [savedPrints, setSavedPrints] = useState(() => loadCoughVoiceprints());
-  const [enrollTarget, setEnrollTarget] = useState<'mine' | 'other' | null>(null);
-  const [enrollProgress, setEnrollProgress] = useState(0);
-  const [strictnessPct, setStrictnessPct] = useState(68);
-  const [proximityCutoffDb, setProximityCutoffDb] = useState(-7);
+  // Saved Person Cough Profiles ("save a person's cough -> detect ONLY that person")
+  const [namedProfiles, setNamedProfiles] = useState<NamedCoughProfile[]>(() => loadNamedProfiles());
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(() => loadActiveProfileId());
+  const [strictnessPct, setStrictnessPct] = useState(64);
   const [filteredOthersCount, setFilteredOthersCount] = useState(0);
   // Lower default (22%) matches real laptop/phone room-mic scores & catches softer single coughs
   const [threshold, setThreshold] = useState(0.22);
@@ -129,19 +127,15 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
 
   const thresholdRef = useRef(threshold);
   const cooldownRef = useRef(cooldownMs);
-  const myProfileRef = useRef<CoughVoiceprint | null>(savedPrints.mine);
-  const otherProfileRef = useRef<CoughVoiceprint | null>(savedPrints.other);
-  const enrollTargetRef = useRef<'mine' | 'other' | null>(enrollTarget);
+  const profilesRef = useRef<NamedCoughProfile[]>(namedProfiles);
+  const activeProfileIdRef = useRef<string | null>(activeProfileId);
   const strictnessRef = useRef(strictnessPct);
-  const proximityRef = useRef(proximityCutoffDb);
   const isListeningRef = useRef(isListening);
   thresholdRef.current = threshold;
   cooldownRef.current = cooldownMs;
-  myProfileRef.current = savedPrints.mine;
-  otherProfileRef.current = savedPrints.other;
-  enrollTargetRef.current = enrollTarget;
+  profilesRef.current = namedProfiles;
+  activeProfileIdRef.current = activeProfileId;
   strictnessRef.current = strictnessPct;
-  proximityRef.current = proximityCutoffDb;
   isListeningRef.current = isListening;
 
   useEffect(() => {
@@ -275,26 +269,30 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
     );
   };
 
-  const handleStartEnroll = (target: 'mine' | 'other') => {
-    enrollBufferRef.current = [];
-    setEnrollProgress(0);
-    setEnrollTarget(target);
-    if (!isListening && engineStatus === 'idle') {
-      void toggleMic();
+  const handleSelectActiveProfile = (id: string | null) => {
+    setActiveProfileId(id);
+    saveActiveProfileId(id);
+  };
+
+  const handleUpsertProfile = (profile: NamedCoughProfile) => {
+    setNamedProfiles((prev) => {
+      const idx = prev.findIndex((p) => p.id === profile.id);
+      const next = idx >= 0 ? prev.map((p, i) => (i === idx ? profile : p)) : [...prev, profile];
+      saveNamedProfiles(next);
+      return next;
+    });
+  };
+
+  const handleDeleteProfile = (id: string) => {
+    setNamedProfiles((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      saveNamedProfiles(next);
+      return next;
+    });
+    if (activeProfileId === id) {
+      setActiveProfileId(null);
+      saveActiveProfileId(null);
     }
-  };
-
-  const handleCancelEnroll = () => {
-    enrollBufferRef.current = [];
-    setEnrollProgress(0);
-    setEnrollTarget(null);
-  };
-
-  const handleClearProfiles = () => {
-    const empty = { mine: null, other: null };
-    setSavedPrints(empty);
-    saveCoughVoiceprints(empty);
-    setFilteredOthersCount(0);
   };
 
   const handleOverrideMine = (logId: string, confidencePct: number) => {
@@ -324,47 +322,14 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
     viaBurst: boolean,
     sig?: CoughSignature
   ) => {
-    // Handle voiceprint enrollment capture first
-    if (enrollTargetRef.current && sig) {
-      const target = enrollTargetRef.current;
-      const needed = target === 'mine' ? 3 : 2;
-      enrollBufferRef.current = [...enrollBufferRef.current, sig];
-      const count = enrollBufferRef.current.length;
-      setEnrollProgress(count);
-      pushLog(
-        target === 'mine' ? `Enrolled YOUR cough (${count}/${needed})` : `Enrolled OTHER cough (${count}/${needed})`,
-        confidence,
-        engineMode
-      );
-      if (count >= needed) {
-        const built = buildCoughProfile(enrollBufferRef.current);
-        if (built) {
-          const nextPair =
-            target === 'mine'
-              ? { ...savedPrints, mine: built }
-              : { ...savedPrints, other: built };
-          setSavedPrints(nextPair);
-          saveCoughVoiceprints(nextPair);
-        }
-        enrollBufferRef.current = [];
-        setEnrollProgress(0);
-        setEnrollTarget(null);
-      }
-      return;
-    }
+    const activeTarget =
+      profilesRef.current.find((p) => p.id === activeProfileIdRef.current) ?? null;
 
-    // Apply 2-Person Owner Attribution (voiceprint + proximity + optional partner reject!)
-    const match = evaluateCoughOwner(
-      sig,
-      myProfileRef.current,
-      otherProfileRef.current,
-      strictnessRef.current,
-      proximityRef.current
-    );
+    const match = matchNamedPerson(sig, activeTarget, profilesRef.current, strictnessRef.current);
 
-    if (!match.isOwner) {
+    if (!match.matchedTarget) {
       setFilteredOthersCount((c) => c + 1);
-      pushLog(`OTHER blocked · ${match.reason}`, confidence, engineMode, '', true);
+      pushLog(`Blocked · ${match.reason}`, confidence, engineMode, '', true);
       return;
     }
 
@@ -386,7 +351,11 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       label: 'cough',
     });
 
-    const ownerTag = myProfileRef.current ? `YOU ${match.ownerScorePct}%` : viaBurst ? 'Cough (burst+ML)' : 'Cough logged';
+    const ownerTag = activeTarget
+      ? `${activeTarget.name} ${match.targetScorePct}%`
+      : viaBurst
+      ? 'Cough (burst+ML)'
+      : 'Cough logged';
     pushLog(isNewBout ? `${ownerTag} · new bout` : `${ownerTag} · same bout`, confidence, engineMode, eventId);
   };
 
@@ -543,20 +512,14 @@ export function LiveTrackerView({ onRecordEvent, onUpdateEvent, onListeningChang
       />
 
       <OwnerGuardCard
-        myProfile={savedPrints.mine}
-        otherProfile={savedPrints.other}
-        enrollTarget={enrollTarget}
-        enrollProgress={enrollProgress}
-        enrollNeeded={enrollTarget === 'other' ? 2 : 3}
+        profiles={namedProfiles}
+        activeProfileId={activeProfileId}
         strictnessPct={strictnessPct}
-        proximityCutoffDb={proximityCutoffDb}
         filteredCount={filteredOthersCount}
-        espDualMicActive={espConnected && isListening}
-        onStartEnroll={handleStartEnroll}
-        onCancelEnroll={handleCancelEnroll}
-        onClearProfiles={handleClearProfiles}
+        onSelectActive={handleSelectActiveProfile}
+        onUpsertProfile={handleUpsertProfile}
+        onDeleteProfile={handleDeleteProfile}
         onStrictnessChange={setStrictnessPct}
-        onProximityChange={setProximityCutoffDb}
       />
 
       {error && (
